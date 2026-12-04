@@ -46,7 +46,7 @@ Supported Markdown constructs:
 - Fenced and 4-space indented code blocks; fenced blocks display the
   language tag on a dedicated line
 - GFM pipe tables rendered as a single box-drawn grid with header
-  row and zebra-striped body rows
+  row, inline formatting, and zebra-striped body rows
 - Horizontal rules
 - Footnote references ~[^id]~ and definitions ~[^id]: …~
 
@@ -71,7 +71,9 @@ To enable automatically alongside ~markdown-mode~:
 #+end_src
 
 Click or select the displayed text to edit its original characters
-in the Markdown buffer. Toggle
+in the Markdown buffer. Typing or pasting over an active selection
+replaces it. When a selection crosses inline styles, the remaining
+text retains its Markdown delimiters. Toggle
 ~M-x richmd-mode~ to edit the source syntax itself. Set
 ~richmd-mode-reveal-markup~ to non-nil to show inline markers
 automatically at point.

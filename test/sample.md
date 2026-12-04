@@ -174,3 +174,19 @@ Tildes can fence code that contains `backticks` or **stars**.
 A shorter run of ``` stays within the fence.
 ```
 ````
+
+## Editing across styles
+
+Select part of **bold text** through part of _italic text_ and replace it.
+The remaining text on either side keeps its style, and Undo restores the
+whole selection. This **emphasis
+continues on the next source line**. Inline code can wrap in the source
+as well: `one two
+three`.
+
+Label | Details | Right
+:---- | :------ | ----:
+**太字** | [linked text](https://example.org) | `code`
+_italic_ | ~~struck~~ plus **strong** | 200
+plain | `a\|b` and left \| right | —
+mixed | **bold _nested_** and ![icon](photo.png) | 4

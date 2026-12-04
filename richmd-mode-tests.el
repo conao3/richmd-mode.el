@@ -450,6 +450,125 @@ list of visual rows."
             (richmd-mode-tests--table-displays
              "A | B\n-- | --\nXX | x \\| y\n"))))
 
+(cort-deftest richmd-mode-table-renders-inline-text
+  '((:equal '("┏━━━━━━━━┳━━━━━━━━━━┓"
+              "┃  A     ┃  B       ┃"
+              "┣━━━━━━━━╋━━━━━━━━━━┫"
+              "┃  bold  ┃  x code  ┃"
+              "┃  a|b   ┃  italic  ┃"
+              "┗━━━━━━━━┻━━━━━━━━━━┛")
+            (richmd-mode-tests--table-displays
+             "A | B\n-- | --\n**bold** | [x](url) `code`\n`a\\|b` | _italic_\n"))
+    (:equal '(nil "https://example.org" "")
+            (with-temp-buffer
+              (insert "| A | B |\n| - | - |\n| **bold** | [link][doc] |\n\n"
+                      "[doc]: https://example.org\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "bold")
+              (let ((display (get-char-property (- (point) 2) 'display))
+                    (delimiter (get-char-property (point) 'display)))
+                (search-forward "link")
+                (list display (get-char-property (1- (point)) 'help-echo) delimiter))))
+    (:equal nil
+            (with-temp-buffer
+              (insert "A | B\n-- | --\n**left | right**\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "left")
+              (get-char-property (1- (point)) 'richmd-mode-inline-markers)))
+    (:equal '("┏━━━━━┳━━━━━┓" "┃  A  ┃  B  ┃" "┣━━━━━╋━━━━━┫"
+              "┃  x  ┃  y  ┃" "┗━━━━━┻━━━━━┛")
+            (richmd-mode-tests--table-displays "A | B\n-- | --\nx | y\n\n`unclosed\n\n`\n"))))
+
+(defun richmd-mode-tests--select (content)
+  "Insert CONTENT and mark the section delimited by braces."
+  (insert content)
+  (goto-char (point-min))
+  (search-forward "{")
+  (delete-char -1)
+  (let ((beg (point)))
+    (search-forward "}")
+    (delete-char -1)
+    (set-mark beg)
+    (setq-local transient-mark-mode t)
+    (activate-mark)))
+
+(defun richmd-mode-tests--cut (content)
+  "Cut the marked part of CONTENT and return the buffer and cut text."
+  (with-temp-buffer
+    (richmd-mode-tests--select content)
+    (richmd-mode 1)
+    (let ((cut (funcall region-extract-function 'delete)))
+      (list (buffer-string) cut))))
+
+(defun richmd-mode-tests--replace (content)
+  "Replace the selection in CONTENT and return the edited and undone text."
+  (with-temp-buffer
+    (richmd-mode-tests--select content)
+    (richmd-mode 1)
+    (buffer-enable-undo)
+    (let ((this-command 'yank))
+      (funcall region-extract-function 'delete-only)
+      (undo-boundary)
+      (insert "X")
+      (richmd-mode--finish-selection-edit)
+      (let ((after (buffer-string)))
+        (primitive-undo 1 buffer-undo-list)
+        (list after (buffer-string))))))
+
+(cort-deftest richmd-mode-keeps-formatting-at-selection-edges
+  '((:equal '("**bo**_alic_ text" "**ld** and _it_")
+            (richmd-mode-tests--cut "**bo{ld** and _it}alic_ text"))
+    (:equal '("**bold**_alic_" " plus _it_")
+            (richmd-mode-tests--cut "**bold{** plus _it}alic_"))
+    (:equal '("**bo**_italic_" "**ld** plus ")
+            (richmd-mode-tests--cut "**bo{ld** plus _}italic_"))
+    (:equal '("[li](url)**ld** text" "[nk](url) and **bo**")
+            (richmd-mode-tests--cut "[li{nk](url) and **bo}ld** text"))
+    (:equal '("before  after" "**bold**")
+            (richmd-mode-tests--cut "before **{bold}** after"))
+    (:equal '("**stding**" "**art** xx **en**")
+            (richmd-mode-tests--cut "**st{art** xx **en}ding**"))
+    (:equal '("**bo**_alic_" "**ld** xx *it*")
+            (richmd-mode-tests--cut "**bo{ld** xx *it}alic*"))
+    (:equal '("*bo*xt" "_ld_ xx te")
+            (richmd-mode-tests--cut "_bo{ld_ xx te}xt"))
+    (:equal '("te*ld*" "xt xx _bo_")
+            (richmd-mode-tests--cut "te{xt xx _bo}ld_"))
+    (:equal '("**a _i_**[bel](url)" "**_talic_ rest** x [la](url)")
+            (richmd-mode-tests--cut "**a _i{talic_ rest** x [la}bel](url)"))
+    (:equal '("**af**" "b _cd_ e")
+            (richmd-mode-tests--cut "**a{b _cd_ e}f**"))
+    (:equal '("**boX**_alic_ text" "**bold** and _italic_ text")
+            (richmd-mode-tests--replace "**bo{ld** and _it}alic_ text"))
+    (:equal '("one X three" "one two three")
+            (richmd-mode-tests--replace "one {two} three"))
+    (:equal '(t nil nil)
+            (with-temp-buffer
+              (let ((original region-extract-function)
+                    (delete-selection-mode nil))
+                (richmd-mode 1)
+                (richmd-mode -1)
+                (list (eq original region-extract-function) delete-selection-mode
+                      (local-variable-p 'region-extract-function)))))))
+
+(cort-deftest richmd-mode-multiline-inlines
+  '((:equal '(richmd-mode-bold-face)
+            (richmd-mode-tests--faces-in "**bold\ncontinues**\n"))
+    (:equal nil
+            (richmd-mode-tests--faces-in "**literal\n\nstill literal**\n"))
+    (:equal '(richmd-mode-code-face " ")
+            (with-temp-buffer
+              (insert "See ` **literal**\ncode ` here\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "\n")
+              (list (get-char-property (point) 'face)
+                    (get-char-property (1- (point)) 'display))))
+    (:equal nil
+            (richmd-mode-tests--faces-in "`literal\n\nstill literal`\n"))))
+
 (cort-deftest richmd-mode-toggle-clears-overlays
   '((:= 0
         (with-temp-buffer
