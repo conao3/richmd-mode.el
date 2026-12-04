@@ -27,14 +27,14 @@ visually match how GitHub renders it: proportional body text, large
 underlined H1/H2, fenced/indented code with a tinted background, GFM
 pipe tables drawn with box-drawing characters, blockquote bars, task
 list checkboxes, GitHub-style alerts (~> [!NOTE]~ …), reference-style
-links, footnotes, inline and bare-URL autolinks, and an ~org-appear~
-style markup reveal on the inline element under point.
+links, footnotes, inline and bare-URL autolinks, and optional
+~org-appear~-style markup reveal.
 
 Supported Markdown constructs:
 
 - ATX headings (~#~ … ~######~) and setext headings (~Title\n====~ /
   ~Title\n----~)
-- Bold, italic (~*~ and ~_~ with intraword-underscore guard),
+- Bold and italic with asterisks or underscores,
   strikethrough, inline code
 - Inline links ~[text](url)~, images ~![alt](url)~, autolinks
   ~<url>~ / ~<email>~, bare ~http(s)~ URLs, reference-style links
@@ -70,9 +70,11 @@ To enable automatically alongside ~markdown-mode~:
   (add-hook 'markdown-mode-hook #'richmd-mode)
 #+end_src
 
-While point sits on a styled inline element (bold, italic, code,
-link, …) the raw Markdown markers are revealed so the element can be
-edited; the markers re-hide when point leaves.
+Click or select the displayed text to edit its original characters
+in the Markdown buffer. Toggle
+~M-x richmd-mode~ to edit the source syntax itself. Set
+~richmd-mode-reveal-markup~ to non-nil to show inline markers
+automatically at point.
 
 Buffer-wide refresh is handled automatically on edits via an idle
 timer.  To force a rebuild from Lisp call ~richmd-mode-fontify-buffer~.

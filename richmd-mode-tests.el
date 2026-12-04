@@ -173,23 +173,25 @@
   '((:equal '(nil nil)
             (with-temp-buffer
               (insert "x **bold** y\n")
-              (richmd-mode 1)
-              (goto-char 6)
-              (richmd-mode--reveal-at-point)
+              (let ((richmd-mode-reveal-markup t))
+                (richmd-mode 1)
+                (goto-char 6)
+                (richmd-mode--reveal-at-point))
               (richmd-mode-tests--marker-invisibility)))
     (:equal '(richmd-mode richmd-mode)
             (with-temp-buffer
               (insert "x **bold** y\n")
-              (richmd-mode 1)
-              (goto-char 6)
-              (richmd-mode--reveal-at-point)
-              (goto-char (point-max))
-              (richmd-mode--reveal-at-point)
+              (let ((richmd-mode-reveal-markup t))
+                (richmd-mode 1)
+                (goto-char 6)
+                (richmd-mode--reveal-at-point)
+                (goto-char (point-max))
+                (richmd-mode--reveal-at-point))
               (richmd-mode-tests--marker-invisibility)))
     (:equal '(richmd-mode richmd-mode)
             (with-temp-buffer
               (insert "x **bold** y\n")
-              (let ((richmd-mode-reveal-markup nil))
+              (let ((richmd-mode-reveal-markup (default-value 'richmd-mode-reveal-markup)))
                 (richmd-mode 1)
                 (goto-char 6)
                 (richmd-mode--reveal-at-point)
@@ -369,6 +371,84 @@ list of visual rows."
               (richmd-mode 1)
               (fundamental-mode)
               (overlays-in (point-min) (point-max))))))
+
+(cort-deftest richmd-mode-keeps-native-edit-positions
+  '((:equal '(nil nil nil nil nil)
+            (with-temp-buffer
+              (insert "# Title\n\n**bold** [link](https://example.org) text[^note]\n"
+                      "\n[^note]: one\n")
+              (richmd-mode 1)
+              (mapcar (lambda (needle)
+                        (goto-char (point-min))
+                        (search-forward needle)
+                        (get-char-property (1- (point)) 'display))
+                      '("Title" "bold" "link" "text[^note" "\n[^note"))))
+    (:equal "x **boXld** y\n"
+            (with-temp-buffer
+              (insert "x **bold** y\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "bo")
+              (insert "X")
+              (richmd-mode-fontify-buffer)
+              (buffer-string)))
+    (:equal nil
+            (with-temp-buffer
+              (insert "Paragraph\n\nNext paragraph\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (forward-line 1)
+              (get-char-property (point) 'line-height)))))
+
+(cort-deftest richmd-mode-markdown-edge-cases
+  '((:equal '(richmd-mode-code-face)
+            (richmd-mode-tests--faces-in "``**literal** and ` text``\n"))
+    (:equal nil
+            (richmd-mode-tests--faces-in "\\*literal\\* and ** spaces **\n"))
+    (:equal '(richmd-mode-bold-face richmd-mode-italic-face)
+            (richmd-mode-tests--faces-in "__bold__ and *italic*\n"))
+    (:equal '(richmd-mode-bold-face richmd-mode-italic-face)
+            (with-temp-buffer
+              (insert "***both***\n")
+              (richmd-mode 1)
+              (get-char-property 4 'face)))
+    (:equal '(richmd-mode-code-block-face richmd-mode-code-block-lang-face)
+            (richmd-mode-tests--faces-in "~~~text\n**literal**\n~~~\n"))
+    (:equal '(richmd-mode-code-block-face)
+            (richmd-mode-tests--faces-in "````\n```\n**literal**\n"))
+    (:equal '(richmd-mode-ordered-marker-face)
+            (richmd-mode-tests--faces-in "1) Item\n"))
+    (:equal '(richmd-mode-hr-face)
+            (richmd-mode-tests--faces-in "* * *\n"))
+    (:equal '(space :align-to right)
+            (with-temp-buffer
+              (insert "---\n")
+              (richmd-mode 1)
+              (get-char-property (point-min) 'display)))
+    (:equal 'richmd-mode
+            (with-temp-buffer
+              (insert "# Title ###\n")
+              (richmd-mode 1)
+              (get-char-property 10 'invisible)))
+    (:equal "https://example.org/a_(b)"
+            (with-temp-buffer
+              (insert "[label](https://example.org/a_(b) \"A title\")\n")
+              (richmd-mode 1)
+              (get-char-property 2 'help-echo)))
+    (:equal 'richmd-mode-footnote-face
+            (with-temp-buffer
+              (insert "[^note]: one\n")
+              (richmd-mode 1)
+              (get-char-property 4 'face)))))
+
+(cort-deftest richmd-mode-table-without-outer-pipes
+  '((:equal '("┏━━━━━━┳━━━━━━━━━┓"
+              "┃  A   ┃  B      ┃"
+              "┣━━━━━━╋━━━━━━━━━┫"
+              "┃  XX  ┃  x | y  ┃"
+              "┗━━━━━━┻━━━━━━━━━┛")
+            (richmd-mode-tests--table-displays
+             "A | B\n-- | --\nXX | x \\| y\n"))))
 
 (cort-deftest richmd-mode-toggle-clears-overlays
   '((:= 0

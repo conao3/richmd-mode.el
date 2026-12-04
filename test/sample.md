@@ -2,7 +2,7 @@
 
 This buffer exercises every construct that `richmd-mode` renders.
 Toggle it with `M-x richmd-mode` and move point over the styled
-spans to see the `org-appear`-style markup reveal.
+spans to edit their text in place.
 
 ## Heading level 2
 
@@ -143,9 +143,34 @@ Empty and omitted body cells:
 | Bob
 | Cara  | Editor | ignored |
 
-A borderless table is intentionally left as-is (v1 limitation):
+A table without outer pipes:
 
 Name | Role
 ---- | ----
 Alice | Author
 Bob | Reviewer
+
+## Editing edge cases ###
+
+Click a character in **bold text**, _italic text_, or a
+[link with balanced parentheses](https://example.com/a_(b)).
+Escaped \*asterisks\*, __bold with underscores__, and ***bold italic***.
+Inline code keeps its markers: `**stars**` and ``a`b``.
+
+* * *
+
+1) An ordered item using a closing parenthesis.
+
+Label | Value
+----- | -----
+東京 | Left \| right
+Kyoto | Text
+
+~~~text
+Tildes can fence code that contains `backticks` or **stars**.
+~~~
+
+````text
+A shorter run of ``` stays within the fence.
+```
+````

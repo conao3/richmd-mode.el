@@ -384,7 +384,7 @@ line up under a fixed-pitch face."
   :type 'boolean
   :group 'richmd)
 
-(defcustom richmd-mode-reveal-markup t
+(defcustom richmd-mode-reveal-markup nil
   "When non-nil, reveal the hidden markup of the inline element at point.
 
 Mirrors the behaviour of the `org-appear' Org rich-display
@@ -400,6 +400,7 @@ and they are hidden once point leaves."
 (defvar-local richmd-mode--revealed-span nil)
 (defvar-local richmd-mode--revealed-markers nil)
 (defvar-local richmd-mode--code-block-regions nil)
+(defvar-local richmd-mode--code-span-regions nil)
 (defvar-local richmd-mode--table-regions nil)
 (defvar-local richmd-mode--setext-regions nil)
 (defvar-local richmd-mode--link-defs nil)
@@ -472,38 +473,42 @@ already-rendered content untouched."
                    richmd-mode--table-regions)))
 
 (defun richmd-mode--scan-code-blocks (beg end)
-  "Detect fenced code blocks in BEG..END and overlay them."
+  "Render fenced code blocks between BEG and END."
   (setq richmd-mode--code-block-regions nil)
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "^\\(```\\)\\([^\n]*\\)\n" end t)
+    (while (re-search-forward "^ \\{0,3\\}\\(`\\{3,\\}\\|~\\{3,\\}\\)\\(.*\\)$" end t)
       (let* ((fence-beg (match-beginning 0))
-             (body-beg (match-end 0))
+             (fence (match-string-no-properties 1))
              (lang-beg (match-beginning 2))
-             (lang-end (match-end 2))
-             (lang (string-trim (buffer-substring-no-properties lang-beg lang-end))))
-        (when (re-search-forward "^\\(```\\)[ \t]*$" end t)
-          (let ((body-end (match-beginning 0))
-                (fence-end (match-end 0))
-                (margin (make-string richmd-mode-code-block-margin ?\s)))
+             (info (match-string-no-properties 2))
+             (tag (string-trim info)))
+        (unless (and (eq (aref fence 0) ?`) (string-search "`" info))
+          (forward-line 1)
+          (let* ((body-beg (point))
+                 (closed (re-search-forward
+                          (concat "^ \\{0,3\\}" (regexp-quote fence)
+                                  (regexp-quote (substring fence 0 1)) "*[ \t]*$")
+                          end t))
+                 (body-end (if closed (match-beginning 0) end))
+                 (fence-end (if closed (point) end))
+                 (margin (propertize (make-string richmd-mode-code-block-margin ?\s)
+                                     'face 'richmd-mode-code-block-face)))
+            (goto-char fence-end)
             (push (cons fence-beg fence-end) richmd-mode--code-block-regions)
-            (if (string-empty-p lang)
+            (if (string-empty-p tag)
                 (richmd-mode--make-overlay fence-beg body-beg 'invisible 'richmd-mode)
               (richmd-mode--make-overlay fence-beg lang-beg 'invisible 'richmd-mode)
-              (richmd-mode--make-overlay lang-beg body-beg
-                                         'face 'richmd-mode-code-block-lang-face
-                                         'before-string
-                                         (propertize margin 'face 'richmd-mode-code-block-lang-face)))
-            (richmd-mode--make-overlay body-beg body-end
-                                       'face 'richmd-mode-code-block-face
-                                       'line-prefix
-                                       (propertize margin 'face 'richmd-mode-code-block-face)
-                                       'wrap-prefix
-                                       (propertize margin 'face 'richmd-mode-code-block-face)
-                                       'before-string
-                                       (when (and (string-empty-p lang) (< body-beg body-end))
-                                         (propertize margin 'face 'richmd-mode-code-block-face)))
-            (richmd-mode--make-overlay body-end fence-end 'invisible 'richmd-mode)))))))
+              (richmd-mode--make-overlay
+               lang-beg body-beg 'face 'richmd-mode-code-block-lang-face
+               'before-string (propertize margin 'face 'richmd-mode-code-block-lang-face)))
+            (when (< body-beg body-end)
+              (richmd-mode--make-overlay
+               body-beg body-end 'face 'richmd-mode-code-block-face
+               'line-prefix margin 'wrap-prefix margin
+               'before-string (when (string-empty-p tag) margin)))
+            (when closed
+              (richmd-mode--make-overlay body-end fence-end 'invisible 'richmd-mode))))))))
 
 (defun richmd-mode--scan-indented-code-blocks (beg end)
   "Detect 4-space indented code blocks in BEG..END.
@@ -530,7 +535,7 @@ list continuation lines are not misclassified."
                  (forward-line -1))
                (or (looking-at "^[ \t]*$")
                    (not (string-match-p
-                         "\\`[ \t]*\\(?:[-*+][ \t]\\|[0-9]+\\.[ \t]\\)"
+                         "\\`[ \t]*\\(?:[-*+][ \t]\\|[0-9]\\{1,9\\}[.)][ \t]\\)"
                          (buffer-substring-no-properties
                           (line-beginning-position)
                           (line-end-position)))))))
@@ -556,19 +561,38 @@ list continuation lines are not misclassified."
                        'face 'richmd-mode-code-block-face))))
        (t (forward-line 1))))))
 
-(defun richmd-mode--table-cells (line)
-  "Split a Markdown table LINE into a list of trimmed cell strings."
-  (let ((s (string-trim line)))
-    (when (string-prefix-p "|" s) (setq s (substring s 1)))
-    (when (string-suffix-p "|" s) (setq s (substring s 0 -1)))
-    (mapcar #'string-trim (split-string s "|"))))
+(defun richmd-mode--table-row (beg end)
+  "Return the leading pipe, cell ranges, and all pipes at BEG..END."
+  (save-excursion
+    (goto-char beg)
+    (skip-chars-forward " \t" end)
+    (let ((start (point)) pipes cells)
+      (goto-char end)
+      (skip-chars-backward " \t" start)
+      (setq end (point))
+      (goto-char start)
+      (while (search-forward "|" end t)
+        (let ((pos (1- (point))))
+          (unless (richmd-mode--escaped-p pos)
+            (push pos pipes))))
+      (setq pipes (nreverse pipes))
+      (let* ((left (and (eq (car pipes) start) start))
+             (cell-start (if left (1+ start) start)))
+        (dolist (pipe (if left (cdr pipes) pipes))
+          (push (cons cell-start pipe) cells)
+          (setq cell-start (1+ pipe)))
+        (when (< cell-start end)
+          (push (cons cell-start end) cells))
+        (list left (nreverse cells) pipes)))))
 
-(defun richmd-mode--table-delimiter-p (line)
-  "Return non-nil if LINE is a GFM table delimiter row."
-  (let ((cells (richmd-mode--table-cells line)))
-    (and cells
-         (string-match-p "|" line)
-         (cl-every (lambda (c) (string-match-p "\\`:?-+:?\\'" c)) cells))))
+(defun richmd-mode--table-cell-text (cell)
+  "Return the trimmed text of CELL, with escaped pipes unescaped."
+  (string-replace "\\|" "|" (string-trim
+                             (buffer-substring-no-properties (car cell) (cdr cell)))))
+
+(defun richmd-mode--table-delimiter-p (cells)
+  "Return non-nil if CELLS form a Markdown table delimiter."
+  (and cells (cl-every (lambda (cell) (string-match-p "\\`:?-+:?\\'" cell)) cells)))
 
 (defun richmd-mode--table-align (cell)
   "Return the alignment symbol encoded by delimiter CELL."
@@ -589,6 +613,19 @@ list continuation lines are not misclassified."
            r)
    'face 'richmd-mode-table-rule-face))
 
+(defun richmd-mode--table-measure-cell (text face)
+  "Return the pixel width of TEXT and one space in FACE, or nil.
+Ordinary ASCII cells use the monospace character widths."
+  (when (and (display-graphic-p) (string-match-p "[^ -~]" text))
+    (cons (richmd-mode--string-pixel-width (propertize text 'face face))
+          (richmd-mode--string-pixel-width (propertize " " 'face face)))))
+
+(defun richmd-mode--table-padding (width face &optional pixels)
+  "Return WIDTH spaces in FACE, using PIXELS when non-nil."
+  (if pixels
+      (propertize " " 'face face 'display (list 'space :width (list pixels)))
+    (propertize (make-string width ?\s) 'face face)))
+
 (defun richmd-mode--table-render-cell (beg end width align face)
   "Render the cell at BEG..END in WIDTH columns with ALIGN and FACE."
   (let* ((raw-beg (save-excursion
@@ -599,9 +636,12 @@ list continuation lines are not misclassified."
                     (goto-char end)
                     (skip-chars-backward " \t" raw-beg)
                     (point)))
-         (raw (buffer-substring-no-properties raw-beg raw-end))
+         (raw (richmd-mode--table-cell-text (cons raw-beg raw-end)))
          (padding richmd-mode-table-cell-padding)
-         (gap (max 0 (- width (string-width raw))))
+         (metrics (richmd-mode--table-measure-cell raw face))
+         (space (cdr metrics))
+         (gap (max 0 (if metrics (- (* width space) (car metrics))
+                       (- width (string-width raw)))))
          (left (pcase align
                  ('right gap)
                  ('center (/ gap 2))
@@ -614,127 +654,157 @@ list continuation lines are not misclassified."
         (richmd-mode--make-overlay beg raw-beg 'display ""))
       (when (< raw-end end)
         (richmd-mode--make-overlay raw-end end 'display ""))
+      (save-excursion
+        (goto-char raw-beg)
+        (while (search-forward "\\|" raw-end t)
+          (let ((escape (- (point) 2)))
+            (unless (richmd-mode--escaped-p escape)
+              (richmd-mode--make-overlay escape (1+ escape) 'display "")))))
       (richmd-mode--make-overlay
        raw-beg raw-end 'face face
-       'before-string (propertize (make-string (+ padding left) ?\s) 'face face)
-       'after-string (propertize (make-string (+ padding (- gap left)) ?\s)
-                                 'face face)))))
+       'before-string (richmd-mode--table-padding
+                       (+ padding left) face (when metrics (+ (* padding space) left)))
+       'after-string (richmd-mode--table-padding
+                      (+ padding (- gap left)) face
+                      (when metrics (+ (* padding space) (- gap left))))))))
 
 (defun richmd-mode--table-append (overlay string)
   "Append STRING to OVERLAY's existing after-string."
   (overlay-put overlay 'after-string
                (concat (overlay-get overlay 'after-string) string)))
 
-(defun richmd-mode--table-render-row (beg end widths aligns face top bottom)
-  "Render a table row at BEG..END with WIDTHS, ALIGNS and FACE.
+(defun richmd-mode--table-render-row (beg end row widths aligns face top bottom)
+  "Render ROW at BEG..END with WIDTHS, ALIGNS and FACE.
 TOP and BOTTOM, when non-nil, contain the outer rules."
-  (save-excursion
-    (goto-char end)
-    (skip-chars-backward " \t" beg)
-    (let ((trimmed-end (point))
-          (pipe (propertize "┃" 'face (list 'richmd-mode-table-rule-face face)))
-          last)
-      (goto-char beg)
-      (skip-chars-forward " \t")
-      (when (< beg (point))
-        (richmd-mode--make-overlay beg (point) 'display ""))
-      (setq last (richmd-mode--make-overlay (point) (1+ (point)) 'display pipe))
-      (when top
-        (overlay-put last 'before-string (concat top "\n")))
-      (forward-char 1)
-      (cl-loop for width in widths for align in aligns do
-               (let* ((cell-beg (point))
-                      (pipe-pos (and (search-forward "|" trimmed-end t)
-                                     (1- (point))))
-                      (cell-end (or pipe-pos trimmed-end)))
-                 (if (< cell-beg cell-end)
-                     (setq last (richmd-mode--table-render-cell
-                                 cell-beg cell-end width align face))
-                   (richmd-mode--table-append
-                    last (propertize
-                          (make-string (+ width (* 2 richmd-mode-table-cell-padding))
-                                       ?\s)
-                          'face face)))
-                 (if pipe-pos
-                     (setq last (richmd-mode--make-overlay pipe-pos (point) 'display pipe))
-                   (goto-char trimmed-end)
-                   (richmd-mode--table-append last pipe))))
-      (when (< (point) end)
-        (richmd-mode--make-overlay (point) end 'display ""))
-      (when bottom
-        (richmd-mode--table-append last (concat "\n" bottom))))))
+  (pcase-let* ((`(,left ,cells ,_) row)
+               (pipe (propertize "┃" 'face (list 'richmd-mode-table-rule-face face)))
+               (prefix (when top (concat top "\n")))
+               (cursor (or left (caar cells)))
+               (first nil) (last nil))
+    (when (< beg cursor)
+      (richmd-mode--make-overlay beg cursor 'display ""))
+    (when left
+      (setq first (richmd-mode--make-overlay left (1+ left) 'display pipe)
+            last first
+            cursor (1+ left)))
+    (cl-loop for width in widths for align in aligns
+             for cell = (pop cells)
+             do
+             (if (and cell (< (car cell) (cdr cell)))
+                 (progn
+                   (setq last (richmd-mode--table-render-cell
+                               (car cell) (cdr cell) width align face))
+                   (unless first (setq first last)))
+               (richmd-mode--table-append
+                last (propertize (make-string (+ width (* 2 richmd-mode-table-cell-padding))
+                                             ?\s)
+                                 'face face)))
+             (when cell (setq cursor (cdr cell)))
+             (if (and cell (eq (char-after cursor) ?|))
+                 (progn
+                   (setq last (richmd-mode--make-overlay cursor (1+ cursor) 'display pipe))
+                   (cl-incf cursor))
+               (richmd-mode--table-append last pipe)))
+    (when (< cursor end)
+      (richmd-mode--make-overlay cursor end 'display ""))
+    (overlay-put first 'before-string
+                 (concat prefix (unless left pipe) (overlay-get first 'before-string)))
+    (when bottom
+      (richmd-mode--table-append last (concat "\n" bottom)))))
+
+(defun richmd-mode--table-cell-width (text face)
+  "Return the number of columns needed to fit TEXT in FACE."
+  (let ((metrics (richmd-mode--table-measure-cell text face)))
+    (if metrics (ceiling (car metrics) (cdr metrics)) (string-width text))))
 
 (defun richmd-mode--scan-tables (beg end)
-  "Detect GFM pipe tables in BEG..END and render them with box borders."
+  "Render GFM pipe tables between BEG and END."
   (setq richmd-mode--table-regions nil)
   (when richmd-mode-table
     (save-excursion
       (goto-char beg)
-      (while (re-search-forward "^[ \t]*\\(|[^\n]*\\)$" end t)
-        (let* ((hbeg (line-beginning-position))
+      (while (< (point) end)
+        (let* ((hbeg (point))
                (hend (line-end-position))
-               (head (richmd-mode--table-cells (match-string-no-properties 1)))
-               (sep (progn (forward-line 1)
-                           (buffer-substring-no-properties
-                            (point) (line-end-position))))
-               (delim (richmd-mode--table-cells sep))
-               (ncols (length delim)))
-          (when (and (< (point) end)
+               (head (unless (looking-at-p "    \\|\t")
+                       (richmd-mode--table-row hbeg hend))))
+          (forward-line 1)
+          (when (and (< (point) end) (nth 2 head)
                      (not (richmd-mode--in-code-block-p hbeg))
-                     (richmd-mode--table-delimiter-p sep)
-                     (= (length head) ncols))
-            (let* ((aligns (mapcar #'richmd-mode--table-align delim))
-                   (widths (mapcar #'string-width head))
-                   (lines (list (cons (point) (line-end-position))
-                                (cons hbeg hend))))
-              (forward-line 1)
-              (while (and (< (point) end)
-                          (looking-at-p "[ \t]*|")
-                          (not (richmd-mode--in-code-block-p (point))))
-                (let* ((lend (line-end-position))
-                       (cells (richmd-mode--table-cells
-                               (buffer-substring-no-properties (point) lend))))
-                  (cl-loop for remaining on widths
-                           for cell in cells do
-                           (setcar remaining (max (car remaining) (string-width cell))))
-                  (push (cons (point) lend) lines)
-                  (forward-line 1)))
-              (push (cons hbeg (cdar lines)) richmd-mode--table-regions)
-              (cl-loop for ((lbeg . lend) . rest) on (nreverse lines)
-                       for i from 0
-                       for top = (when (= i 0)
-                                   (richmd-mode--table-border widths "┏" "┳" "┓"))
-                       for bottom = (unless rest
-                                      (richmd-mode--table-border widths "┗" "┻" "┛"))
-                       do
-                       (when (eq (char-after lend) ?\n)
-                         (richmd-mode--make-overlay
-                          lend (1+ lend) 'face 'richmd-mode-table-face
-                          'line-height t 'line-spacing 0))
-                       (if (= i 1)
-                           (richmd-mode--make-overlay
-                            lbeg lend
-                            'display (richmd-mode--table-border widths "┣" "╋" "┫")
-                            'after-string (when bottom (concat "\n" bottom)))
-                         (richmd-mode--table-render-row
-                          lbeg lend widths aligns
-                          (cond ((= i 0) 'richmd-mode-table-header-face)
-                                ((cl-oddp i) 'richmd-mode-table-row-face)
-                                (t 'richmd-mode-table-face))
-                          top bottom))))))))))
+                     (not (looking-at-p "    \\|\t")))
+            (let* ((sep (richmd-mode--table-row (point) (line-end-position)))
+                   (delim (mapcar #'richmd-mode--table-cell-text (nth 1 sep)))
+                   (header (mapcar #'richmd-mode--table-cell-text (nth 1 head))))
+              (when (and (nth 2 sep) (= (length delim) (length header))
+                         (richmd-mode--table-delimiter-p delim))
+                (let* ((aligns (mapcar #'richmd-mode--table-align delim))
+                       (widths (mapcar (lambda (text)
+                                         (richmd-mode--table-cell-width
+                                          text 'richmd-mode-table-header-face))
+                                       header))
+                       (lines (list (list (point) (line-end-position) nil)
+                                    (list hbeg hend head))))
+                  (forward-line 1)
+                  (while (and (< (point) end)
+                              (not (richmd-mode--in-code-block-p (point)))
+                              (not (looking-at-p "    \\|\t"))
+                              (or (looking-at-p " \\{0,3\\}|")
+                                  (richmd-mode--paragraph-line-p (point) (line-end-position))))
+                    (let* ((lend (line-end-position))
+                           (row (richmd-mode--table-row (point) lend)))
+                      (cl-loop for remaining on widths
+                               for cell in (nth 1 row) do
+                               (setcar remaining (max (car remaining)
+                                                      (richmd-mode--table-cell-width
+                                                       (richmd-mode--table-cell-text cell)
+                                                       'richmd-mode-table-face))))
+                      (push (list (point) lend row) lines)
+                      (forward-line 1)))
+                  (push (cons hbeg (cadar lines)) richmd-mode--table-regions)
+                  (cl-loop for ((lbeg lend row) . rest) on (nreverse lines)
+                           for i from 0
+                           for top = (when (= i 0)
+                                       (richmd-mode--table-border widths "┏" "┳" "┓"))
+                           for bottom = (unless rest
+                                          (richmd-mode--table-border widths "┗" "┻" "┛"))
+                           do
+                           (when (eq (char-after lend) ?\n)
+                             (richmd-mode--make-overlay
+                              lend (1+ lend) 'face 'richmd-mode-table-face
+                              'line-height t 'line-spacing 0))
+                           (if row
+                               (richmd-mode--table-render-row
+                                lbeg lend row widths aligns
+                                (cond ((= i 0) 'richmd-mode-table-header-face)
+                                      ((cl-oddp i) 'richmd-mode-table-row-face)
+                                      (t 'richmd-mode-table-face))
+                                top bottom)
+                             (richmd-mode--make-overlay
+                              lbeg lend
+                              'display (richmd-mode--table-border widths "┣" "╋" "┫")
+                              'after-string (when bottom (concat "\n" bottom))))))))))))))
 
 (defun richmd-mode--fontify-headings (beg end)
   "Fontify markdown ATX headings between BEG and END."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "^\\(#\\{1,6\\}\\) +\\([^\n]*\\)$" end t)
+    (while (re-search-forward "^ \\{0,3\\}\\(#\\{1,6\\}\\)\\(?:[ \t]+\\(.*\\)\\|$\\)" end t)
       (unless (richmd-mode--in-code-block-p (match-beginning 0))
         (let* ((level (- (match-end 1) (match-beginning 1)))
                (face (richmd-mode--heading-face level))
-               (eol (line-end-position)))
-          (richmd-mode--make-overlay (match-beginning 0) (match-beginning 2)
-                                     'invisible 'richmd-mode)
-          (richmd-mode--make-overlay (match-beginning 2) eol
+               (eol (line-end-position))
+               (text-beg (or (match-beginning 2) eol))
+               (close (save-excursion
+                        (goto-char text-beg)
+                        (when (re-search-forward "[ \t]+#+[ \t]*$" eol t)
+                          (match-beginning 0)))))
+          (save-excursion
+            (goto-char (line-beginning-position))
+            (richmd-mode--make-overlay (point) text-beg
+                                       'invisible 'richmd-mode))
+          (when close
+            (richmd-mode--make-overlay close eol 'invisible 'richmd-mode))
+          (richmd-mode--make-overlay text-beg (or close eol)
                                      'face face
                                      'line-prefix nil
                                      'wrap-prefix nil)
@@ -751,7 +821,7 @@ TOP and BOTTOM, when non-nil, contain the outer rules."
                  eol (1+ blank) 'cursor-intangible t)))))))))
 
 (defun richmd-mode--in-setext-p (pos)
-  "Return non-nil if POS is inside a setext heading underline span."
+  "Return non-nil if POS is inside a setext heading."
   (cl-some (lambda (region)
              (and (>= pos (car region)) (< pos (cdr region))))
            richmd-mode--setext-regions))
@@ -789,18 +859,26 @@ underline is `---'."
                   (push (cons tbeg uend)
                         richmd-mode--setext-regions))))))))))
 
+(defconst richmd-mode--thematic-break-regexp
+  "^ \\{0,3\\}\\([-*_]\\)\\(?:[ \t]*\\1\\)\\{2,\\}[ \t]*$"
+  "Regexp matching a CommonMark thematic break.")
+
+(defun richmd-mode--thematic-break-p ()
+  "Return non-nil if the current line is a thematic break."
+  (save-excursion
+    (beginning-of-line)
+    (looking-at-p richmd-mode--thematic-break-regexp)))
+
 (defun richmd-mode--fontify-horizontal-rule (beg end)
-  "Fontify markdown horizontal rules between BEG and END."
+  "Fontify Markdown horizontal rules between BEG and END."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "^\\(\\(?:[-*_] *\\)\\{3,\\}\\)[ \t]*$" end t)
+    (while (re-search-forward richmd-mode--thematic-break-regexp end t)
       (unless (or (richmd-mode--in-code-block-p (match-beginning 0))
-                  (richmd-mode--in-setext-p (match-beginning 1)))
-        (richmd-mode--make-overlay (match-beginning 1) (match-end 1)
+                  (richmd-mode--in-setext-p (match-beginning 0)))
+        (richmd-mode--make-overlay (match-beginning 0) (match-end 0)
                                    'face 'richmd-mode-hr-face
-                                   'display
-                                   (propertize (make-string 40 ?\s)
-                                               'face 'richmd-mode-hr-face))))))
+                                   'display '(space :align-to right))))))
 
 (defun richmd-mode--in-alert-p (pos)
   "Return non-nil if POS lies on a line already styled as a GitHub alert."
@@ -868,16 +946,29 @@ underline is `---'."
           (richmd-mode--make-overlay (match-beginning 2) (match-end 2)
                                      'face 'richmd-mode-quote-face))))))
 
+(defun richmd-mode--string-pixel-width (string)
+  "Measure STRING using the current buffer's face remapping."
+  (if (>= emacs-major-version 31)
+      (apply #'string-pixel-width string (list (current-buffer)))
+    (let ((remaps face-remapping-alist)
+          (table buffer-display-table)
+          (tabs tab-width))
+      (with-temp-buffer
+        (setq-local face-remapping-alist remaps
+                    buffer-display-table table
+                    display-line-numbers nil
+                    tab-width tabs)
+        (insert string)
+        (car (buffer-text-pixel-size nil nil t))))))
+
 (defun richmd-mode--hang-indent (prefix cols)
   "Align wrapped list text under the displayed PREFIX, or COLS on a tty."
   (richmd-mode--make-overlay
    (line-beginning-position) (line-end-position)
    'wrap-prefix
    (if (display-graphic-p)
-       (let ((pixels (apply #'string-pixel-width prefix
-                            (when (>= emacs-major-version 31)
-                              (list (current-buffer))))))
-         (propertize " " 'display (list 'space :width (list pixels))))
+       (propertize " " 'display
+                   (list 'space :width (list (richmd-mode--string-pixel-width prefix))))
      (make-string cols ?\s))))
 
 (defun richmd-mode--fontify-task-lists (beg end)
@@ -904,7 +995,8 @@ underline is `---'."
     (goto-char beg)
     (while (re-search-forward "^\\([ \t]*\\)\\([-*+]\\)\\([ \t]+\\)" end t)
       (unless (or (richmd-mode--in-code-block-p (match-beginning 0))
-                  (looking-at-p "\\[[ xX]\\][ \t]"))
+                  (looking-at-p "\\[[ xX]\\][ \t]")
+                  (richmd-mode--thematic-break-p))
         (let* ((indent (length (match-string 1)))
                (bullet (richmd-mode--bullet-for-depth indent))
                (pad (max 0 richmd-mode-list-bullet-indent))
@@ -922,7 +1014,7 @@ underline is `---'."
   "Subtly accent ordered list markers between BEG and END."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "^\\([ \t]*\\)\\([0-9]+\\.\\)\\([ \t]+\\)" end t)
+    (while (re-search-forward "^\\([ \t]*\\)\\([0-9]\\{1,9\\}[.)]\\)\\([ \t]+\\)" end t)
       (unless (richmd-mode--in-code-block-p (match-beginning 0))
         (richmd-mode--make-overlay (match-beginning 2) (match-end 2)
                                    'face 'richmd-mode-ordered-marker-face)
@@ -933,57 +1025,111 @@ underline is `---'."
                  (match-string-no-properties 3))
          (current-column))))))
 
-(defun richmd-mode--fontify-bold (beg end)
-  "Fontify markdown bold text between BEG and END."
+(defun richmd-mode--escaped-p (pos)
+  "Return non-nil if POS follows an odd run of backslashes."
   (save-excursion
-    (goto-char beg)
-    (while (re-search-forward "\\*\\*\\([^*\n]+?\\)\\*\\*" end t)
-      (unless (richmd-mode--in-code-block-p (match-beginning 0))
-        (richmd-mode--make-inline (match-beginning 0) (match-beginning 1)
-                                  (match-beginning 1) (match-end 1)
-                                  (match-end 1) (match-end 0)
-                                  'richmd-mode-bold-face)))))
+    (goto-char pos)
+    (cl-oddp (- (skip-chars-backward "\\\\")))))
 
-(defun richmd-mode--fontify-italic (beg end)
-  "Fontify markdown italic text between BEG and END."
-  (save-excursion
-    (goto-char beg)
-    (while (re-search-forward
-            "\\(?:^\\|[^*_]\\)\\([*_]\\)\\([^*_\n]+?\\)\\1\\(?:[^*_]\\|$\\)"
-            end t)
-      (goto-char (1+ (match-end 2)))
-      (unless (or (richmd-mode--in-code-block-p (match-beginning 1))
-                  (and (eq (char-after (match-beginning 1)) ?_)
-                       (let ((before (char-before (match-beginning 1)))
-                             (after (char-after (1+ (match-end 2)))))
-                         (or (and before (eq (char-syntax before) ?w))
-                             (and after (eq (char-syntax after) ?w))))))
-        (richmd-mode--make-inline (match-beginning 1) (match-end 1)
-                                  (match-beginning 2) (match-end 2)
-                                  (match-end 2) (1+ (match-end 2))
-                                  'richmd-mode-italic-face)))))
-
-(defun richmd-mode--fontify-strikethrough (beg end)
-  "Fontify markdown strikethrough text between BEG and END."
-  (save-excursion
-    (goto-char beg)
-    (while (re-search-forward "~~\\([^~\n]+?\\)~~" end t)
-      (unless (richmd-mode--in-code-block-p (match-beginning 0))
-        (richmd-mode--make-inline (match-beginning 0) (match-beginning 1)
-                                  (match-beginning 1) (match-end 1)
-                                  (match-end 1) (match-end 0)
-                                  'richmd-mode-strikethrough-face)))))
+(defun richmd-mode--inline-literal-p (pos)
+  "Return non-nil if inline markup at POS would be literal."
+  (or (richmd-mode--in-code-block-p pos)
+      (cl-some (lambda (range) (<= (car range) pos (1- (cdr range))))
+               richmd-mode--code-span-regions)
+      (cl-some (lambda (ov) (overlay-get ov 'richmd-mode-marker))
+               (overlays-at pos))))
 
 (defun richmd-mode--fontify-inline-code (beg end)
-  "Fontify markdown inline code between BEG and END."
+  "Render inline code delimited by equal-length backtick runs in BEG..END."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "`\\([^`\n]+?\\)`" end t)
-      (unless (richmd-mode--in-code-block-p (match-beginning 0))
-        (richmd-mode--make-inline (match-beginning 0) (match-beginning 1)
-                                  (match-beginning 1) (match-end 1)
-                                  (match-end 1) (match-end 0)
-                                  'richmd-mode-code-face)))))
+    (while (re-search-forward "`+" end t)
+      (let ((open (match-beginning 0))
+            (content (point))
+            (size (- (point) (match-beginning 0)))
+            close)
+        (unless (or (richmd-mode--in-code-block-p open)
+                    (richmd-mode--escaped-p open))
+          (let ((limit (line-end-position)))
+            (while (and (not close) (re-search-forward "`+" limit t))
+              (when (= size (- (match-end 0) (match-beginning 0)))
+                (setq close (match-beginning 0)))))
+          (if close
+              (progn
+                (push (cons open (point)) richmd-mode--code-span-regions)
+                (richmd-mode--make-inline open content content close close (point)
+                                          'richmd-mode-code-face 'priority '(nil . 10)))
+            (goto-char content)))))))
+
+(defun richmd-mode--emphasis-punctuation-p (char)
+  "Return non-nil if CHAR is punctuation for emphasis delimiters."
+  (and char
+       (or (and (< char 128)
+                (not (string-match-p "[[:alnum:][:space:]]" (char-to-string char))))
+           (memq (get-char-code-property char 'general-category)
+                 '(Pc Pd Pe Pf Pi Po Ps Sc Sk Sm So)))))
+
+(defun richmd-mode--emphasis-side-p (outside inside)
+  "Return non-nil if INSIDE can border emphasis given OUTSIDE."
+  (and inside
+       (not (memq inside '(?\s ?\t ?\n ?\r)))
+       (not (eq (get-char-code-property inside 'general-category) 'Zs))
+       (or (not (richmd-mode--emphasis-punctuation-p inside))
+           (null outside)
+           (memq outside '(?\s ?\t ?\n ?\r))
+           (eq (get-char-code-property outside 'general-category) 'Zs)
+           (richmd-mode--emphasis-punctuation-p outside))))
+
+(defun richmd-mode--fontify-emphasis (beg end)
+  "Render paired emphasis or strikethrough delimiters in BEG..END."
+  (save-excursion
+    (goto-char beg)
+    (let (openers last-line)
+      (while (re-search-forward "\\*+\\|_+\\|~+" end t)
+        (let* ((opening (match-beginning 0))
+               (finish (point))
+               (line (line-beginning-position))
+               (marker (match-string-no-properties 0))
+               (size (length marker))
+               (char (aref marker 0))
+               (before (char-before opening))
+               (after (char-after finish))
+               (left (richmd-mode--emphasis-side-p before after))
+               (right (richmd-mode--emphasis-side-p after before)))
+          (unless (eq line last-line)
+            (setq openers nil last-line line))
+          (unless (or (> size 3)
+                      (and (eq char ?~) (/= size 2))
+                      (richmd-mode--escaped-p opening)
+                      (richmd-mode--inline-literal-p opening)
+                      (richmd-mode--thematic-break-p))
+            (let* ((underscore (eq char ?_))
+                   (can-close (and right (or (not underscore) (not left)
+                                              (richmd-mode--emphasis-punctuation-p after))))
+                   (match (and can-close (assoc marker openers))))
+              (cond
+               (match
+                (let ((start (cdr match)))
+                  (richmd-mode--make-inline
+                   start (+ start size) (+ start size) opening opening finish
+                   (cond ((eq char ?~) 'richmd-mode-strikethrough-face)
+                         ((= size 1) 'richmd-mode-italic-face)
+                         ((= size 2) 'richmd-mode-bold-face)
+                         (t '(richmd-mode-bold-face richmd-mode-italic-face)))))
+                (setq openers (cdr (memq match openers))))
+               ((and left (or (not underscore) (not right)
+                              (richmd-mode--emphasis-punctuation-p before)))
+                (push (cons marker opening) openers))))))))))
+
+(defun richmd-mode--fontify-escapes (beg end)
+  "Hide backslashes escaping ASCII punctuation between BEG and END."
+  (save-excursion
+    (goto-char beg)
+    (while (re-search-forward "\\\\[!-/:-@[-`{-~]" end t)
+      (let ((backslash (match-beginning 0)))
+        (unless (or (richmd-mode--inline-literal-p backslash)
+                    (richmd-mode--escaped-p backslash))
+          (richmd-mode--make-overlay backslash (1+ backslash) 'invisible 'richmd-mode))))))
 
 (defun richmd-mode--paragraph-line-p (lb le)
   "Return non-nil if the line LB..LE is plain paragraph prose.
@@ -994,7 +1140,7 @@ and does not start a block construct."
          (string-match-p "[^ \t]" s)
          (not (string-match-p
                (concat "\\`[ \t]*\\(?:#\\{1,6\\}[ \t]\\|>\\|[-*+][ \t]"
-                       "\\|[0-9]+\\.[ \t]\\||\\|```"
+                       "\\|[0-9]\\{1,9\\}[.)][ \t]\\||\\|```\\|~~~"
                        "\\|\\(?:[-*_][ \t]*\\)\\{3,\\}[ \t]*\\'\\)")
                s)))))
 
@@ -1015,14 +1161,17 @@ and does not start a block construct."
                      (or pipe-table
                          (save-excursion
                            (forward-line 1)
-                           (richmd-mode--table-delimiter-p
-                            (buffer-substring-no-properties
-                             (point) (line-end-position)))))))
+                           (let ((row (richmd-mode--table-row
+                                       (point) (line-end-position))))
+                             (and (nth 2 row)
+                                  (richmd-mode--table-delimiter-p
+                                   (mapcar #'richmd-mode--table-cell-text
+                                           (nth 1 row)))))))))
           (setq prose (and prose (not pipe-table)))
           (when (and previous-prose prose
                      (not (save-excursion
                             (goto-char (1- bol))
-                            (or (eq (char-before) ?\\)
+                            (or (richmd-mode--escaped-p (point))
                                 (and (eq (char-before) ?\s)
                                      (eq (char-before (1- (point))) ?\s))))))
             (let ((start (save-excursion
@@ -1039,17 +1188,13 @@ and does not start a block construct."
   (save-excursion
     (goto-char beg)
     (while (search-forward "\n" end t)
-      (let ((nl (1- (point))))
-        (unless (eq (get-char-property nl 'line-spacing) 0)
-          (let ((code (richmd-mode--in-code-block-p nl)))
-            (if richmd-mode-line-spacing
-                (richmd-mode--make-overlay
-                 nl (1+ nl) 'face (unless code 'default)
-                 'line-spacing richmd-mode-line-spacing)
-              (unless code
-                (richmd-mode--make-overlay nl (1+ nl)
-                                           'face 'default
-                                           'line-height t)))))))))
+      (let* ((nl (1- (point)))
+             (code (richmd-mode--in-code-block-p nl)))
+        (unless (or (eq (get-char-property nl 'line-spacing) 0)
+                    (and code (not richmd-mode-line-spacing)))
+          (richmd-mode--make-overlay
+           nl (1+ nl) 'face (unless code 'default)
+           'line-spacing richmd-mode-line-spacing))))))
 
 (defun richmd-mode--scan-link-defs (beg end)
   "Collect reference link definitions in BEG..END and hide their lines."
@@ -1061,18 +1206,20 @@ and does not start a block construct."
                     "\\([^ \t\n\"<>]+\\|<[^>\n]+>\\)"
                     "\\(?:[ \t]+\"[^\"\n]*\"\\)?[ \t]*$")
             end t)
-      (unless (richmd-mode--in-code-block-p (match-beginning 0))
+      (unless (or (richmd-mode--in-code-block-p (match-beginning 0))
+                  (string-prefix-p "^" (match-string-no-properties 1)))
         (let ((id (downcase (string-trim (match-string-no-properties 1))))
               (url (let ((u (match-string-no-properties 2)))
                      (if (and (string-prefix-p "<" u)
                               (string-suffix-p ">" u))
                          (substring u 1 -1)
                        u))))
-          (puthash id url richmd-mode--link-defs)
+          (unless (gethash id richmd-mode--link-defs)
+            (puthash id url richmd-mode--link-defs))
           (richmd-mode--make-overlay
            (line-beginning-position)
            (min (1+ (line-end-position)) (point-max))
-           'invisible 'richmd-mode))))))
+           'invisible 'richmd-mode 'richmd-mode-marker t))))))
 
 (defun richmd-mode--fontify-reference-links (beg end)
   "Fontify reference-style links between BEG and END.
@@ -1084,7 +1231,8 @@ would collide with task-list checkboxes and GitHub alerts."
     (while (re-search-forward
             "\\[\\([^]\n]+?\\)\\]\\[\\([^]\n]*\\)\\]"
             end t)
-      (unless (or (richmd-mode--in-code-block-p (match-beginning 0))
+      (unless (or (richmd-mode--inline-literal-p (match-beginning 0))
+                  (richmd-mode--escaped-p (match-beginning 0))
                   (and (> (match-beginning 0) (point-min))
                        (eq (char-before (match-beginning 0)) ?!)))
         (let* ((text (match-string-no-properties 1))
@@ -1101,29 +1249,20 @@ would collide with task-list checkboxes and GitHub alerts."
              'help-echo url)))))))
 
 (defun richmd-mode--fontify-footnotes (beg end)
-  "Fontify GFM footnotes between BEG and END.
-Definitions (`[^id]: …') replace the bracketed marker with `id:'
-in the footnote face; references (`[^id]') are shown as `^id'."
+  "Style footnote references and definitions in BEG..END."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "^\\[\\^\\([^]\n]+\\)\\]:[ \t]+" end t)
-      (unless (richmd-mode--in-code-block-p (match-beginning 0))
-        (richmd-mode--make-overlay
-         (match-beginning 0) (match-end 0)
-         'display (propertize (concat (match-string-no-properties 1) ": ")
-                              'face 'richmd-mode-footnote-face)))))
-  (save-excursion
-    (goto-char beg)
-    (while (re-search-forward "\\[\\^\\([^]\n]+\\)\\]" end t)
-      (unless (or (richmd-mode--in-code-block-p (match-beginning 0))
-                  (save-excursion
-                    (goto-char (match-beginning 0))
-                    (looking-back "^" (line-beginning-position))))
-        (richmd-mode--make-overlay
-         (match-beginning 0) (match-end 0)
-         'face 'richmd-mode-footnote-face
-         'display (propertize (concat "^" (match-string-no-properties 1))
-                              'face 'richmd-mode-footnote-face))))))
+    (while (re-search-forward "\\[\\(\\^[^]\n]+\\)\\]" end t)
+      (let* ((open (match-beginning 0))
+             (close (match-end 0))
+             (definition (and (eq (char-after close) ?:)
+                              (= open (line-beginning-position))))
+             (text-beg (+ (match-beginning 1) (if definition 1 0)))
+             (text-end (match-end 1)))
+        (unless (or (richmd-mode--inline-literal-p open)
+                    (richmd-mode--escaped-p open))
+          (richmd-mode--make-inline open text-beg text-beg text-end
+                                    text-end close 'richmd-mode-footnote-face))))))
 
 (defun richmd-mode--fontify-autolinks (beg end)
   "Fontify GFM autolinks between BEG and END.
@@ -1137,7 +1276,7 @@ autolink rules."
             (concat "<\\(\\(?:https?\\|ftp\\|mailto\\):[^>\n[:space:]]+"
                     "\\|[^>\n@[:space:]]+@[^>\n@[:space:]]+\\)>")
             end t)
-      (unless (richmd-mode--in-code-block-p (match-beginning 0))
+      (unless (richmd-mode--inline-literal-p (match-beginning 0))
         (richmd-mode--make-inline
          (match-beginning 0) (match-beginning 1)
          (match-beginning 1) (match-end 1)
@@ -1151,7 +1290,7 @@ autolink rules."
              (mend (match-end 0))
              (before (and (> mbeg (point-min)) (char-before mbeg)))
              (face-at (get-char-property mbeg 'face)))
-        (unless (or (richmd-mode--in-code-block-p mbeg)
+        (unless (or (richmd-mode--inline-literal-p mbeg)
                     (memq before '(?\( ?\[ ?> ?< ?\" ?'))
                     (eq face-at 'richmd-mode-link-face)
                     (and (listp face-at)
@@ -1164,40 +1303,52 @@ autolink rules."
            'face 'richmd-mode-link-face
            'help-echo (buffer-substring-no-properties mbeg mend)))))))
 
-(defun richmd-mode--fontify-images (beg end)
-  "Fontify markdown inline images between BEG and END.
-GitHub renders `![alt](url)' as an inline image; in a terminal
-buffer the alt text is shown with the link face plus an image
-prefix glyph, and the URL is exposed via `help-echo'."
-  (save-excursion
-    (goto-char beg)
-    (while (re-search-forward "!\\[\\([^]\n]*\\)\\](\\([^)\n]+?\\))" end t)
-      (unless (richmd-mode--in-code-block-p (match-beginning 0))
-        (let ((omb (match-beginning 0))
-              (alt-beg (match-beginning 1))
-              (alt-end (match-end 1))
-              (xme (match-end 0))
-              (url (match-string-no-properties 2)))
-          (richmd-mode--make-inline
-           omb alt-beg alt-beg alt-end alt-end xme
-           'richmd-mode-link-face
-           'before-string (propertize richmd-mode-image-prefix
-                                      'face 'richmd-mode-link-face)
-           'help-echo url))))))
+(defun richmd-mode--link-destination ()
+  "Read a link URL at point and move past the closing parenthesis.
+Return nil if the URL or closing parenthesis is missing."
+  (let ((limit (line-end-position)) (start (point)) destination)
+    (if (eq (char-after) ?<)
+        (when (re-search-forward "<\\([^<>\n]*\\)>" limit t)
+          (setq destination (match-string-no-properties 1)))
+      (let ((depth 0))
+        (while (and (< (point) limit)
+                    (not (memq (char-after) '(?\s ?\t)))
+                    (not (and (eq (char-after) ?\)) (= depth 0))))
+          (pcase (char-after)
+            (?\\ (when (< (1+ (point)) limit) (forward-char 1)))
+            (?\( (cl-incf depth))
+            (?\) (cl-decf depth)))
+          (forward-char 1))
+        (when (= depth 0)
+          (setq destination (buffer-substring-no-properties start (point))))))
+    (when (and destination
+               (looking-at "[ \t]*\\(?:[ \t]+\"[^\"\n]*\"[ \t]*\\)?)"))
+      (goto-char (match-end 0))
+      destination)))
 
 (defun richmd-mode--fontify-links (beg end)
-  "Fontify markdown inline links between BEG and END."
+  "Fontify inline Markdown links and images between BEG and END."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "\\[\\([^]\n]+?\\)\\](\\([^)\n]+?\\))" end t)
-      (unless (or (richmd-mode--in-code-block-p (match-beginning 0))
-                  (and (> (match-beginning 0) (point-min))
-                       (eq (char-before (match-beginning 0)) ?!)))
-        (richmd-mode--make-inline (match-beginning 0) (match-beginning 1)
-                                  (match-beginning 1) (match-end 1)
-                                  (match-end 1) (match-end 0)
-                                  'richmd-mode-link-face
-                                  'help-echo (match-string-no-properties 2))))))
+    (while (re-search-forward
+            "\\(!?\\)\\[\\(\\(?:\\\\.\\|[^][\\\\\n]\\|\\[[^][\n]*\\]\\)*\\)\\]("
+            end t)
+      (let ((open (match-beginning 0))
+            (label-beg (match-beginning 2))
+            (label-end (match-end 2))
+            (image (not (string-empty-p (match-string-no-properties 1)))))
+        (unless (or (richmd-mode--inline-literal-p open)
+                    (richmd-mode--escaped-p open))
+          (let* ((start (point))
+                 (url (or (richmd-mode--link-destination)
+                          (progn (goto-char start) nil))))
+            (when url
+              (richmd-mode--make-inline
+               open label-beg label-beg label-end label-end (point)
+               'richmd-mode-link-face 'help-echo url
+               'before-string (when image
+                                (propertize richmd-mode-image-prefix
+                                            'face 'richmd-mode-link-face))))))))))
 
 (defun richmd-mode--span-at-point ()
   "Return the inline element span (BEG . END) covering point, or nil."
@@ -1237,7 +1388,8 @@ prefix glyph, and the URL is exposed via `help-echo'."
     (save-restriction
       (widen)
       (richmd-mode--clear-overlays)
-      (setq richmd-mode--setext-regions nil
+      (setq richmd-mode--code-span-regions nil
+            richmd-mode--setext-regions nil
             richmd-mode--link-defs nil
             richmd-mode--alert-regions nil)
       (richmd-mode--scan-code-blocks (point-min) (point-max))
@@ -1252,15 +1404,13 @@ prefix glyph, and the URL is exposed via `help-echo'."
       (richmd-mode--fontify-task-lists (point-min) (point-max))
       (richmd-mode--fontify-list-bullets (point-min) (point-max))
       (richmd-mode--fontify-ordered-list (point-min) (point-max))
-      (richmd-mode--fontify-bold (point-min) (point-max))
-      (richmd-mode--fontify-italic (point-min) (point-max))
-      (richmd-mode--fontify-strikethrough (point-min) (point-max))
       (richmd-mode--fontify-inline-code (point-min) (point-max))
-      (richmd-mode--fontify-images (point-min) (point-max))
       (richmd-mode--fontify-links (point-min) (point-max))
       (richmd-mode--fontify-reference-links (point-min) (point-max))
       (richmd-mode--fontify-footnotes (point-min) (point-max))
       (richmd-mode--fontify-autolinks (point-min) (point-max))
+      (richmd-mode--fontify-emphasis (point-min) (point-max))
+      (richmd-mode--fontify-escapes (point-min) (point-max))
       (richmd-mode--reflow-prose (point-min) (point-max))
       (richmd-mode--style-newlines (point-min) (point-max)))
     (setq richmd-mode--revealed-span nil
@@ -1394,6 +1544,7 @@ Stores the resulting `face-remap-add-relative' cookies on
     (setq richmd-mode--revealed-span nil
           richmd-mode--revealed-markers nil
           richmd-mode--code-block-regions nil
+          richmd-mode--code-span-regions nil
           richmd-mode--table-regions nil
           richmd-mode--setext-regions nil
           richmd-mode--link-defs nil
