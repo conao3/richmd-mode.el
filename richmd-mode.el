@@ -29,6 +29,7 @@
 
 (require 'cl-lib)
 (require 'face-remap)
+(require 'subr-x)
 
 (defgroup richmd nil
   "Rich rendering markdown buffer."
