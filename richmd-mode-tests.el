@@ -729,6 +729,172 @@ list of visual rows."
                                (null (overlays-in (point-min) (point-max)))
                                (not (text-properties-at (point-min))))))))))))
 
+(cort-deftest richmd-mode-open-links
+  '((:equal '(("https://example.org/inline" "https://example.org/ref"
+               "https://example.org/ref" "https://example.org/angle"
+               "mailto:user@example.org" "https://example.org/bare")
+              "/tmp/richmd/docs/guide one.md" nil richmd-mode--mouse-open richmd-mode--mouse-open)
+            (with-temp-buffer
+              (insert "[inline](https://example.org/inline) [reference][id] [id][]\n"
+                      "<https://example.org/angle> <user@example.org> https://example.org/bare.\n"
+                      "[local](docs/guide%20one.md)\n\n[id]: https://example.org/ref\n")
+              (setq buffer-file-name "/tmp/richmd/note.md")
+              (let (urls file)
+                (cl-letf (((symbol-function 'browse-url) (lambda (url) (push url urls)))
+                          ((symbol-function 'find-file) (lambda (name) (setq file name))))
+                  (richmd-mode 1)
+                  (goto-char (point-min))
+                  (dolist (label '("inline]" "reference]" "[id][]" "/angle" "@example.org"
+                                   "/bare" "local]"))
+                    (search-forward label)
+                    (goto-char (+ (match-beginning 0) 2))
+                    (call-interactively (key-binding (kbd "C-c C-o")))))
+                (let ((map (richmd-mode-tests--property-at "inline" 'keymap)))
+                  (list (nreverse urls) file (lookup-key map [mouse-1])
+                        (lookup-key map [C-mouse-1]) (lookup-key map [mouse-2]))))))))
+
+(cort-deftest richmd-mode-jump-to-footnote
+  '((:equal '(5 t t)
+            (with-temp-buffer
+              (insert "Text [^note].\n\n~~~\n[^note]: literal\n~~~\n  [^note]: definition")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "^note")
+              (let ((start (1- (point))))
+                (goto-char start)
+                (richmd-mode-open-at-point)
+                (list (count-lines (point-min) (line-beginning-position))
+                      (looking-at-p "\\[\\^note\\]: definition")
+                      (= (mark t) start)))))
+    (:equal t
+            (with-temp-buffer
+              (insert "Missing [^none]")
+              (richmd-mode 1)
+              (goto-char 12)
+              (condition-case nil
+                  (progn (richmd-mode-open-at-point) nil)
+                (user-error t))))))
+
+(cort-deftest richmd-mode-toggle-tasks
+  '((:equal '("- [x] new\n> > 1) [ ] done\n" t "☑" "☐"
+              richmd-mode--mouse-toggle-checkbox nil)
+            (with-temp-buffer
+              (insert "- [ ] new\n> > 1) [X] done\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "new")
+              (let ((start (point)))
+                (call-interactively (key-binding (kbd "C-c C-c")))
+                (let ((same-point (= start (point))))
+                  (forward-line 1)
+                  (richmd-mode-toggle-checkbox)
+                  (list (buffer-substring-no-properties (point-min) (point-max))
+                        same-point
+                        (richmd-mode-tests--property-at "[x]" 'display)
+                        (richmd-mode-tests--property-at "[ ]" 'display)
+                        (lookup-key (richmd-mode-tests--property-at "[x]" 'keymap) [mouse-1])
+                        (richmd-mode-tests--property-at "new" 'keymap))))))
+    (:equal '(t t)
+            (with-temp-buffer
+              (insert "Plain [ ] text\n\n~~~\n- [ ] code\n~~~\n")
+              (richmd-mode 1)
+              (cl-loop for line in '(1 4) collect
+                       (progn
+                         (goto-char (point-min))
+                         (forward-line (1- line))
+                         (condition-case nil
+                             (progn (richmd-mode-toggle-checkbox) nil)
+                           (user-error t))))))))
+
+(cort-deftest richmd-mode-list-wrap-and-cleanup
+  '((:equal '("      " "      " "    " "    " " " " " nil t)
+            (with-temp-buffer
+              (insert "- Item\n  continuation\n\n- [ ] Task\n  task continuation\n")
+              (put-text-property 3 5 'wrap-prefix "original")
+              (let ((original (buffer-string)))
+                (set-buffer-modified-p nil)
+                (display-line-numbers-mode 1)
+                (richmd-mode 1)
+                (let ((properties
+                       (list (get-text-property 3 'wrap-prefix)
+                             (richmd-mode-tests--property-at "continuation" 'wrap-prefix)
+                             (richmd-mode-tests--property-at "Task" 'wrap-prefix)
+                             (richmd-mode-tests--property-at "task continuation" 'wrap-prefix)
+                             (richmd-mode-tests--property-at "\n  continuation" 'display)
+                             (richmd-mode-tests--property-at "\n  task continuation" 'display)
+                             (buffer-modified-p)))
+                      (copy (filter-buffer-substring (point-min) (point-max))))
+                  (richmd-mode-fontify-buffer)
+                  (save-restriction
+                    (narrow-to-region 3 5)
+                    (richmd-mode -1))
+                  (append properties
+                          (list (and (equal-including-properties original copy)
+                                     (equal-including-properties original (buffer-string))
+                                     (not (overlays-in (point-min) (point-max)))
+                                     (not (local-variable-p 'filter-buffer-substring-function)))))))))))
+
+(defun richmd-mode-tests--syntax-has-block-face (key)
+  "Return non-nil if KEY has syntax color on top of the code block face."
+  (goto-char (point-min))
+  (search-forward key)
+  (let ((pos (match-beginning 0)))
+    (and (consp (get-char-property pos 'face))
+         (cl-some (lambda (ov) (eq (overlay-get ov 'face) 'richmd-mode-code-block-face))
+                  (overlays-at pos))
+         t)))
+
+(cort-deftest richmd-mode-code-syntax
+  '((:equal '(t t t richmd-mode-code-block-face t)
+            (with-temp-buffer
+              (insert "~~~elisp extra\n(defun foo () \"hello\")\n~~~\n\n"
+                      "> ~~~emacs-lisp\n> (defun bar () \"quoted\")\n> ~~~\n\n"
+                      "~~~unknown-tag\nordinary\n~~~\n")
+              (let ((original (buffer-string)))
+                (let ((foreground (face-attribute 'font-lock-string-face :foreground)))
+                  (unwind-protect
+                      (progn
+                        (set-face-foreground 'font-lock-string-face "#123456")
+                        (richmd-mode 1))
+                    (set-face-attribute 'font-lock-string-face nil :foreground foreground)))
+                (let ((faces (list (richmd-mode-tests--syntax-has-block-face "defun foo")
+                                   (richmd-mode-tests--syntax-has-block-face "defun bar")
+                                   (richmd-mode-tests--syntax-has-block-face "\"quoted\"")
+                                   (richmd-mode-tests--property-at "ordinary" 'face))))
+                  (richmd-mode -1)
+                  (append faces (list (and (equal-including-properties original (buffer-string))
+                                           (not (overlays-in (point-min) (point-max)))
+                                           (null richmd-mode--code-cache))))))))
+    (:equal '(richmd-mode-code-block-face richmd-mode-code-block-face)
+            (with-temp-buffer
+              (insert "~~~elisp\n(defun foo () \"hello\")\n~~~")
+              (let ((richmd-mode-fontify-code-blocks nil))
+                (richmd-mode 1))
+              (let ((disabled (richmd-mode-tests--property-at "defun" 'face)))
+                (cl-letf (((symbol-function 'emacs-lisp-mode)
+                           (lambda () (error "Fontification failed"))))
+                  (richmd-mode-fontify-buffer))
+                (list disabled (richmd-mode-tests--property-at "defun" 'face)))))))
+
+(cort-deftest richmd-mode-inline-html
+  '((:equal '(richmd-mode-kbd-face nil "\n" "\n" "\n" nil nil nil t)
+            (with-temp-buffer
+              (insert "Press <kbd>Enter</kbd><br>One<br/>Two<br />Three.\n"
+                      "\\<br> `literal <br>`\n\n~~~\n<kbd>F1</kbd><br/>\n~~~\n")
+              (let ((original (buffer-string)))
+                (richmd-mode 1)
+                (let ((props (list (richmd-mode-tests--property-at "Enter" 'face)
+                                   (richmd-mode-tests--property-at "Enter" 'display)
+                                   (richmd-mode-tests--property-at "<br>One" 'display)
+                                   (richmd-mode-tests--property-at "<br/>Two" 'display)
+                                   (richmd-mode-tests--property-at "<br />Three" 'display)
+                                   (richmd-mode-tests--property-at "br> " 'display)
+                                   (richmd-mode-tests--property-at "<br>`" 'display)
+                                   (richmd-mode-tests--property-at "<br/>\n" 'display))))
+                  (richmd-mode -1)
+                  (append props (list (and (equal-including-properties original (buffer-string))
+                                           (not (overlays-in (point-min) (point-max))))))))))))
+
 (provide 'richmd-mode-tests)
 
 ;;; richmd-mode-tests.el ends here

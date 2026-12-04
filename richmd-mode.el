@@ -31,6 +31,7 @@
 (require 'delsel)
 (require 'face-remap)
 (require 'subr-x)
+(require 'url-util)
 
 (defgroup richmd nil
   "Rich rendering markdown buffer."
@@ -119,6 +120,14 @@ size on a tinted background with no border; the size drop also
 shrinks the glyph cell vertically and prevents the grey
 background from visually merging with the `line-spacing' area of
 adjacent lines."
+  :group 'richmd)
+
+(defface richmd-mode-kbd-face
+  '((((background light)) :inherit fixed-pitch :foreground "#1f2328"
+     :background "#f6f8fa" :box (:line-width -1 :color "#d1d9e0"))
+    (((background dark)) :inherit fixed-pitch :foreground "#e6edf3"
+     :background "#21262d" :box (:line-width -1 :color "#3d444d")))
+  "Face for keyboard input shown by an HTML kbd element."
   :group 'richmd)
 
 (defface richmd-mode-code-block-face
@@ -364,6 +373,11 @@ value, so deeper bullets keep their continuation aligned."
   :type 'integer
   :group 'richmd)
 
+(defcustom richmd-mode-fontify-code-blocks t
+  "Whether to highlight language-tagged fenced code blocks."
+  :type 'boolean
+  :group 'richmd)
+
 (defcustom richmd-mode-code-block-margin 2
   "Number of leading spaces shown before each fenced code block line."
   :type 'integer
@@ -402,12 +416,17 @@ and they are hidden once point leaves."
 (defvar-local richmd-mode--enabled-cursor-intangible nil)
 (defvar-local richmd-mode--revealed-span nil)
 (defvar-local richmd-mode--revealed-markers nil)
+(defvar-local richmd-mode--footnote-defs nil)
+(defvar-local richmd-mode--code-cache nil)
+(defvar richmd-mode--previous-code-cache nil)
+
 (defvar-local richmd-mode--link-defs nil)
 (defvar-local richmd-mode--saved-line-spacing nil)
 (defvar-local richmd-mode--had-local-line-spacing nil)
 (defvar-local richmd-mode--added-invisibility nil)
 (defvar-local richmd-mode--body-cookie nil)
 (defvar-local richmd-mode--had-local-region-extract nil)
+(defvar-local richmd-mode--had-local-substring-filter nil)
 (defvar-local richmd-mode--enabled-delete-selection nil)
 (defvar-local richmd-mode--had-local-delete-selection nil)
 (defvar-local richmd-mode--selection-undo-group nil)
@@ -415,6 +434,66 @@ and they are hidden once point leaves."
 (defvar-local richmd-mode--refresh-timer nil)
 
 (defvar richmd-mode)
+
+(defvar-keymap richmd-mode-map
+  :doc "Keymap for RichMD commands."
+  "C-c C-o" #'richmd-mode-open-at-point
+  "C-c C-c" #'richmd-mode-toggle-checkbox)
+
+(defvar-keymap richmd-mode--link-map
+  :doc "Mouse navigation bindings for rendered links and footnotes."
+  "C-<down-mouse-1>" #'ignore
+  "C-<mouse-1>" #'richmd-mode--mouse-open
+  "<down-mouse-2>" #'ignore
+  "<mouse-2>" #'richmd-mode--mouse-open)
+
+(defvar-keymap richmd-mode--checkbox-map
+  :doc "Mouse binding for a rendered task checkbox."
+  "<down-mouse-1>" #'ignore
+  "<mouse-1>" #'richmd-mode--mouse-toggle-checkbox)
+
+(defun richmd-mode-open-at-point ()
+  "Follow the link or jump to the footnote definition at point."
+  (interactive)
+  (when richmd-mode--refresh-timer
+    (richmd-mode-fontify-buffer))
+  (let ((footnote (get-char-property (point) 'richmd-mode-footnote))
+        (url (get-char-property (point) 'richmd-mode-url)))
+    (cond
+     (footnote
+      (let ((target (gethash footnote richmd-mode--footnote-defs)))
+        (unless (and target (<= (point-min) target (point-max)))
+          (user-error "No accessible definition for footnote %s" footnote))
+        (push-mark)
+        (goto-char target)))
+     ((null url) (user-error "No link or footnote at point"))
+     ((or (string-match-p "\\`[[:alpha:]][[:alnum:]+.-]*:" url)
+          (string-prefix-p "#" url)
+          (string-prefix-p "//" url)
+          (string-empty-p url))
+      (browse-url
+       (cond
+        ((string-prefix-p "//" url) (concat "https:" url))
+        ((and buffer-file-name
+              (or (string-prefix-p "#" url) (string-empty-p url)))
+         (concat "file://" (url-encode-url buffer-file-name) url))
+        (t url))))
+     (t
+      (let* ((parts (split-string url "#"))
+             (file (expand-file-name (url-unhex-string (car parts))
+                                     (if buffer-file-name
+                                         (file-name-directory buffer-file-name)
+                                       default-directory))))
+        (if (cdr parts)
+            (browse-url (concat "file://" (url-encode-url file) "#"
+                                (mapconcat #'identity (cdr parts) "#")))
+          (find-file file)))))))
+
+(defun richmd-mode--mouse-open (event)
+  "Follow the link or footnote clicked in mouse EVENT."
+  (interactive "e")
+  (mouse-set-point event)
+  (richmd-mode-open-at-point))
 
 (defun richmd-mode--heading-face (level)
   "Return the face symbol for heading LEVEL."
@@ -472,9 +551,43 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
            content-props)))
 
 (defun richmd-mode--clear-overlays ()
-  "Delete every overlay owned by the current buffer's renderer."
+  "Remove overlays and wrap prefixes owned by the current renderer."
   (mapc #'delete-overlay richmd-mode--overlays)
-  (setq richmd-mode--overlays nil))
+  (setq richmd-mode--overlays nil)
+  (save-restriction
+    (widen)
+    (with-silent-modifications
+      (richmd-mode--restore-wrap (point-min) (point-max) (current-buffer)))))
+
+(defun richmd-mode--restore-wrap (beg end object)
+  "Remove RichMD wrapping from BEG..END in OBJECT."
+  (while (< beg end)
+    (let ((next (next-single-property-change beg 'richmd-mode-wrap object end))
+          (saved (get-text-property beg 'richmd-mode-wrap object)))
+      (when saved
+        (remove-text-properties beg next '(richmd-mode-wrap nil) object)
+        (if (cdr saved)
+            (put-text-property beg next 'wrap-prefix (cdr saved) object)
+          (remove-text-properties beg next '(wrap-prefix nil) object)))
+      (setq beg next))))
+
+(defun richmd-mode--filter-substring (filter beg end delete)
+  "Call FILTER for BEG..END with DELETE and strip RichMD wrapping."
+  (let ((string (funcall filter beg end delete)))
+    (richmd-mode--restore-wrap 0 (length string) string)
+    string))
+
+(defun richmd-mode--set-list-wrap (prefix item)
+  "Use PREFIX to wrap the current source line, which belongs to ITEM."
+  (let ((pos (line-beginning-position))
+        (end (min (1+ (line-end-position)) (point-max))))
+    (with-silent-modifications
+      (while (< pos end)
+        (let ((next (next-single-property-change pos 'wrap-prefix nil end))
+              (saved (get-text-property pos 'wrap-prefix)))
+          (add-text-properties pos next (list 'wrap-prefix prefix
+                                               'richmd-mode-wrap (cons item saved)))
+          (setq pos next))))))
 
 (defun richmd-mode--in-table-p (pos)
   "Return non-nil if POS is in a rendered table."
@@ -506,6 +619,32 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
 (defconst richmd-mode--list-marker-regexp
   "\\(?:[-*+]\\|[0-9]\\{1,9\\}[.)]\\)[ \t]+"
   "Regexp for a list marker followed by padding.")
+
+(defconst richmd-mode--task-marker-regexp
+  (concat "^" richmd-mode--quote-prefix-regexp "*[ \t]*"
+          richmd-mode--list-marker-regexp "\\[\\([ xX]\\)\\]\\(?:[ \t]\\|$\\)")
+  "Regexp matching the checkbox state at the start of a task list item.")
+
+(defun richmd-mode-toggle-checkbox ()
+  "Toggle the task checkbox on the current line."
+  (interactive)
+  (save-excursion
+    (beginning-of-line)
+    (unless (and (not (richmd-mode--in-code-block-p (point)))
+                 (looking-at richmd-mode--task-marker-regexp))
+      (user-error "No task checkbox on this line"))
+    (goto-char (match-beginning 1))
+    (let ((state (if (eq (char-after) ?\s) ?x ?\s)))
+      (atomic-change-group
+        (delete-char 1)
+        (insert-char state))))
+  (richmd-mode-fontify-buffer))
+
+(defun richmd-mode--mouse-toggle-checkbox (event)
+  "Toggle the task checkbox clicked in mouse EVENT."
+  (interactive "e")
+  (mouse-set-point event)
+  (richmd-mode-toggle-checkbox))
 
 (defun richmd-mode--scan-code-blocks (beg end)
   "Render fenced code blocks between BEG and END."
@@ -546,6 +685,112 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
                     (richmd-mode--render-fence line depth (or (car list-indents) 0) end)
                   (forward-line 1)))))))))))
 
+(defconst richmd-mode--code-languages
+  '((("emacs-lisp" "elisp") emacs-lisp-mode)
+    (("sh" "shell" "bash" "zsh") (bash . bash) sh-mode)
+    (("python" "py") (python . python) python-mode)
+    (("js" "javascript" "jsx") (js . javascript) js-mode)
+    (("ts" "typescript") (typescript . typescript) typescript-mode)
+    (("tsx") (tsx . tsx) typescript-mode)
+    (("json") (json . json) json-mode js-json-mode)
+    (("yaml" "yml") (yaml . yaml) yaml-mode)
+    (("c") (c . c) c-mode)
+    (("c++" "cpp" "cxx") (c++ . cpp) c++-mode)
+    (("rust" "rs") (rust . rust) rust-mode)
+    (("go" "golang") (go . go) go-mode)
+    (("html") (html . html) html-mode)
+    (("css") (css . css) css-mode)
+    (("sql") (sql . sql) sql-mode)
+    (("nix") (nix . nix) nix-mode)
+    (("markdown" "md") (markdown . markdown) markdown-mode)
+    (("ruby" "rb") (ruby . ruby) ruby-mode)
+    (("toml") (toml . toml) conf-toml-mode)
+    (("xml") (xml . xml) nxml-mode))
+  "Aliases and preferred major modes for fenced code.
+A pair gives the base mode name and its required Tree-sitter grammar.")
+
+(defun richmd-mode--code-fontified-text (source modes)
+  "Fontify SOURCE using the first working major mode in MODES."
+  (cl-some
+   (lambda (mode)
+     (condition-case nil
+         (let ((command (if (consp mode)
+                            (intern (format "%s-ts-mode" (car mode)))
+                          mode)))
+           (when (and (fboundp command)
+                      (or (symbolp mode) (treesit-language-available-p (cdr mode))))
+             (with-temp-buffer
+               (let ((inhibit-message t)
+                     (font-lock-maximum-decoration t))
+                 (insert source)
+                 (delay-mode-hooks (funcall command))
+                 (font-lock-ensure)
+                 (buffer-string)))))
+       (error nil)))
+   modes))
+
+(defun richmd-mode--code-face (faces)
+  "Extract syntax styling from FACES while preserving the block layout."
+  (when faces
+    (let ((attributes (if (or (symbolp faces) (keywordp (car-safe faces)))
+                          (list faces)
+                        faces))
+          style)
+      (dolist (face (reverse attributes))
+        (dolist (key '(:foreground :weight :slant :underline :strike-through))
+          (let ((value (cond ((and (symbolp face) (facep face))
+                              (face-attribute face key nil t))
+                             ((listp face)
+                              (if (plist-member face key) (plist-get face key) 'unspecified))
+                             (t 'unspecified))))
+            (unless (eq value 'unspecified)
+              (setq style (plist-put style key value))))))
+      style)))
+
+(defun richmd-mode--render-code-syntax (beg end quote tag)
+  "Apply syntax faces to the tagged code in BEG..END after removing QUOTE prefixes.
+TAG is the opening fence's info string."
+  (let* ((language (car (split-string (downcase tag))))
+         (modes (cdr (cl-assoc language richmd-mode--code-languages :test #'member))))
+    (when (and richmd-mode-fontify-code-blocks modes)
+      (let (lines source)
+        (save-excursion
+          (goto-char beg)
+          (while (< (point) end)
+            (looking-at quote)
+            (let ((start (match-end 0)))
+              (forward-line 1)
+              (push (cons start (min (point) end)) lines))))
+        (setq lines (nreverse lines)
+              source (mapconcat (lambda (line)
+                                  (buffer-substring-no-properties (car line) (cdr line)))
+                                lines))
+        (let* ((key (cons language source))
+               (code (or (gethash key richmd-mode--code-cache)
+                         (and richmd-mode--previous-code-cache
+                              (gethash key richmd-mode--previous-code-cache))
+                         (richmd-mode--code-fontified-text source modes)))
+               (styles (make-hash-table :test 'equal))
+               (offset 0))
+          ;; Cache only across consecutive renders, including repeated snippets.
+          (when code
+            (puthash key code richmd-mode--code-cache)
+            (dolist (line lines)
+              (let* ((start (car line))
+                     (limit (+ offset (- (cdr line) start)))
+                     (base (- start offset)))
+                (while (< offset limit)
+                  (let* ((face (get-text-property offset 'face code))
+                         (next (next-single-property-change offset 'face code limit))
+                         (style (and face
+                                     (or (gethash face styles)
+                                         (puthash face (richmd-mode--code-face face) styles)))))
+                    (when style
+                      (richmd-mode--make-overlay
+                       (+ base offset) (+ base next)
+                       'face style 'priority 10))
+                    (setq offset next)))))))))))
+
 (defun richmd-mode--render-fence (line depth indent end)
   "Render the fence at LINE within quote DEPTH and list INDENT up to END."
   (let* ((open (point))
@@ -585,7 +830,9 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
       (richmd-mode--make-overlay
        body-beg (or body-end (point)) 'face 'richmd-mode-code-block-face
        'line-prefix (when (= depth 0) margin) 'wrap-prefix margin
-       'before-string (when (and empty (= depth 0)) margin)))
+       'before-string (when (and empty (= depth 0)) margin))
+      (unless empty
+        (richmd-mode--render-code-syntax body-beg (or body-end (point)) quote tag)))
     (when closed
       (richmd-mode--make-overlay closed close-end
                                  'invisible 'richmd-mode))))
@@ -1174,7 +1421,8 @@ underline is `---'."
                        (checkbox (when task
                                    (if (string-blank-p (match-string-no-properties 4))
                                        richmd-mode-task-open richmd-mode-task-done)))
-                       (hanging (concat quote-prefix base checkbox (match-string-no-properties 5))))
+                       (item-prefix (concat base checkbox (match-string-no-properties 5)))
+                       (hanging (concat quote-prefix item-prefix)))
                   (cond
                    (ordered
                     (richmd-mode--make-overlay marker-beg marker-end
@@ -1183,23 +1431,26 @@ underline is `---'."
                     (richmd-mode--make-overlay marker-beg marker-end
                                                'display bullet 'face 'richmd-mode-list-bullet-face)))
                   (when task
-                    (richmd-mode--make-overlay task (match-end 3) 'display checkbox
+                    (richmd-mode--make-overlay task (match-end 3) 'display checkbox 'keymap richmd-mode--checkbox-map
+                                               'mouse-face 'highlight 'help-echo "Toggle checkbox"
                                                'richmd-mode-literal t))
-                  (richmd-mode--make-overlay
-                   (line-beginning-position) (line-end-position)
-                   'wrap-prefix (richmd-mode--indent-display hanging (string-width hanging)))
-                  (push (cons (+ indent (length marker) (length padding)) base) parents)))
+                  (richmd-mode--set-list-wrap
+                   (richmd-mode--indent-display hanging (string-width hanging))
+                   marker-beg)
+                  (push (list (+ indent (length marker) (length padding))
+                              item-prefix marker-beg)
+                        parents)))
                (parents
                 (let* ((extra (make-string (- indent (caar parents)) ?\s))
-                       (base (concat (cdar parents) extra))
+                       (base (concat (cadar parents) extra))
                        (hanging (concat quote-prefix base))
                        (indent-display (richmd-mode--indent-display base (string-width base))))
                   (richmd-mode--make-overlay
                    quote-end indent-end
                    'display (or (get-text-property 0 'display indent-display) indent-display))
-                  (richmd-mode--make-overlay
-                   (line-beginning-position) (line-end-position)
-                   'wrap-prefix (richmd-mode--indent-display hanging (string-width hanging)))))))))
+                  (richmd-mode--set-list-wrap
+                   (richmd-mode--indent-display hanging (string-width hanging))
+                   (nth 2 (car parents)))))))))
         (forward-line 1)))))
 (defun richmd-mode--escaped-p (pos)
   "Return non-nil if POS follows an odd run of backslashes."
@@ -1263,6 +1514,23 @@ underline is `---'."
                                        'display " " 'face 'richmd-mode-code-face
                                        'priority 20)))))))
 
+(defun richmd-mode--render-inline-html (end)
+  "Render a keyboard element or a line break at point before END."
+  (let ((case-fold-search t))
+    (cond
+     ((and (looking-at "<br[ \t]*/?>") (<= (match-end 0) end))
+      (let ((start (point)))
+        (goto-char (match-end 0))
+        (richmd-mode--make-overlay start (point) 'display "\n" 'richmd-mode-literal t)))
+     ((and (looking-at "<kbd>\\(.*?\\)</kbd>") (<= (match-end 0) end))
+      (let ((start (point))
+            (body (match-beginning 1))
+            (body-end (match-end 1))
+            (close (match-end 0)))
+        (richmd-mode--make-inline start body body body-end body-end close
+                                  'richmd-mode-kbd-face 'richmd-mode-literal t)
+        (goto-char close))))))
+
 (defun richmd-mode--fontify-inline-objects (beg end links)
   "Render code and HTML in BEG..END, and inline links when LINKS is non-nil."
   (save-excursion
@@ -1283,6 +1551,7 @@ underline is `---'."
                  (search-forward "-->" end t))
             (richmd-mode--make-overlay open (point) 'richmd-mode-literal t
                                        'richmd-mode-escaped t 'display ""))
+           ((richmd-mode--render-inline-html end))
            ((and (looking-at
                   (concat "</?[A-Za-z][A-Za-z0-9-]*"
                           "\\(?:[ \t]+\\(?:\"[^\"\n]*\"\\|'[^'\n]*'\\|[^\"'<>\n]\\)*\\)?"
@@ -1392,10 +1661,11 @@ and does not start a block construct."
   "Display soft breaks in paragraph prose between BEG and END as spaces."
   (save-excursion
     (goto-char beg)
-    (let (previous-prose pipe-table)
+    (let (previous-prose previous-item pipe-table)
       (while (< (point) end)
         (let* ((bol (point))
                (eol (line-end-position))
+               (item (car (get-text-property bol 'richmd-mode-wrap)))
                (pipe-row (save-excursion (search-forward "|" eol t)))
                (prose (and (richmd-mode--paragraph-line-p bol eol)
                            (not (richmd-mode--in-setext-p bol))
@@ -1412,7 +1682,7 @@ and does not start a block construct."
                                    (mapcar #'richmd-mode--table-cell-text
                                            (nth 1 row)))))))))
           (setq prose (and prose (not pipe-table)))
-          (when (and previous-prose prose
+          (when (and previous-prose prose (equal previous-item item)
                      (not (get-char-property (1- bol) 'display))
                      (not (save-excursion
                             (goto-char (1- bol))
@@ -1424,8 +1694,16 @@ and does not start a block construct."
                            (skip-chars-backward " \t")
                            (point)))
                   (finish (save-excursion (skip-chars-forward " \t") (point))))
-              (richmd-mode--make-overlay start finish 'display " ")))
-          (setq previous-prose prose)
+              (richmd-mode--make-overlay start finish 'display " " 'priority 1)))
+          (setq previous-item item
+                previous-prose
+                (or prose
+                    (and item
+                         (save-excursion
+                           (goto-char item)
+                           (and (>= item bol)
+                                (looking-at richmd-mode--list-marker-regexp)
+                                (< (match-end 0) eol))))))
           (forward-line 1))))))
 
 (defun richmd-mode--style-newlines (beg end)
@@ -1490,24 +1768,32 @@ would collide with task-list checkboxes and GitHub alerts."
              (match-beginning 0) (match-beginning 1)
              (match-beginning 1) (match-end 1)
              (match-end 1) (match-end 0)
-             'richmd-mode-link-face
-             'help-echo url)))))))
+             'richmd-mode-link-face 'help-echo url
+             'richmd-mode-url url 'keymap richmd-mode--link-map)))))))
 
 (defun richmd-mode--fontify-footnotes (beg end)
   "Style footnote references and definitions in BEG..END."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "\\[\\(\\^[^]\n]+\\)\\]" end t)
+    (while (re-search-forward "\\[\\^\\([^]\n]+\\)\\]" end t)
       (let* ((open (match-beginning 0))
              (close (match-end 0))
+             (id (match-string-no-properties 1))
              (definition (and (eq (char-after close) ?:)
-                              (= open (line-beginning-position))))
-             (text-beg (+ (match-beginning 1) (if definition 1 0)))
+                              (save-excursion
+                                (goto-char open)
+                                (skip-chars-backward " \t" (line-beginning-position))
+                                (bolp))))
+             (text-beg (+ open (if definition 2 1)))
              (text-end (match-end 1)))
         (unless (or (richmd-mode--inline-literal-p open)
                     (richmd-mode--escaped-p open))
-          (richmd-mode--make-inline open text-beg text-beg text-end
-                                    text-end close 'richmd-mode-footnote-face))))))
+          (when (and definition (not (gethash id richmd-mode--footnote-defs)))
+            (puthash id open richmd-mode--footnote-defs))
+          (apply #'richmd-mode--make-inline
+                 open text-beg text-beg text-end text-end close 'richmd-mode-footnote-face
+                 (unless definition
+                   (list 'richmd-mode-footnote id 'keymap richmd-mode--link-map))))))))
 
 (defun richmd-mode--fontify-autolinks (beg end)
   "Fontify GFM autolinks between BEG and END.
@@ -1521,13 +1807,17 @@ autolink rules."
             (concat "<\\(\\(?:https?\\|ftp\\|mailto\\):[^>\n[:space:]]+"
                     "\\|[^>\n@[:space:]]+@[^>\n@[:space:]]+\\)>")
             end t)
-      (unless (richmd-mode--inline-literal-p (match-beginning 0))
-        (richmd-mode--make-inline
-         (match-beginning 0) (match-beginning 1)
-         (match-beginning 1) (match-end 1)
-         (match-end 1) (match-end 0)
-         'richmd-mode-link-face
-         'help-echo (match-string-no-properties 1)))))
+      (unless (or (richmd-mode--inline-literal-p (match-beginning 0))
+                  (richmd-mode--escaped-p (match-beginning 0)))
+        (let* ((text (match-string-no-properties 1))
+               (url (if (string-match-p "\\`\\(?:https?\\|ftp\\|mailto\\):" text)
+                        text (concat "mailto:" text))))
+          (richmd-mode--make-inline
+           (match-beginning 0) (match-beginning 1)
+           (match-beginning 1) (match-end 1)
+           (match-end 1) (match-end 0)
+           'richmd-mode-link-face 'help-echo text
+           'richmd-mode-url url 'keymap richmd-mode--link-map)))))
   (save-excursion
     (goto-char beg)
     (while (re-search-forward "\\bhttps?://[^]<>[:space:]\"'‘’“”]+" end t)
@@ -1550,10 +1840,10 @@ autolink rules."
                             (and (< balance 0) (eq (char-before mend) ?\)))))
               (when (eq (char-before mend) ?\)) (cl-incf balance))
               (cl-decf mend)))
-          (richmd-mode--make-overlay
-           mbeg mend
-           'face (richmd-mode--inline-face 'richmd-mode-link-face)
-           'help-echo (buffer-substring-no-properties mbeg mend)))))))
+          (let ((url (buffer-substring-no-properties mbeg mend)))
+            (richmd-mode--make-overlay
+             mbeg mend 'face (richmd-mode--inline-face 'richmd-mode-link-face)
+             'help-echo url 'richmd-mode-url url 'keymap richmd-mode--link-map)))))))
 
 (defun richmd-mode--link-destination (end)
   "Read a link URL before END and move past its closing parenthesis.
@@ -1599,6 +1889,7 @@ Return nil if the URL or closing parenthesis is missing."
           (richmd-mode--make-inline
            open label-beg label-beg label-end label-end (point)
            'richmd-mode-link-face 'help-echo url
+           'richmd-mode-url (unless image url) 'keymap (unless image richmd-mode--link-map)
            'before-string (when image
                             (propertize richmd-mode-image-prefix
                                         'face (richmd-mode--inline-face
@@ -1819,13 +2110,17 @@ Use alternate spelling for adjoining delimiters that would merge."
   "Rebuild all `richmd-mode' overlays in the current buffer."
   (interactive)
   (when richmd-mode
+    (richmd-mode--cancel-refresh)
     (save-restriction
       (widen)
       (richmd-mode--clear-overlays)
       (richmd-mode--scan-frontmatter (point-min) (point-max))
-      (richmd-mode--scan-code-blocks (point-min) (point-max))
+      (let ((richmd-mode--previous-code-cache richmd-mode--code-cache))
+        (setq richmd-mode--code-cache (make-hash-table :test 'equal))
+        (richmd-mode--scan-code-blocks (point-min) (point-max)))
       (richmd-mode--scan-indented-code-blocks (point-min) (point-max))
       (richmd-mode--scan-link-defs (point-min) (point-max))
+      (setq richmd-mode--footnote-defs (make-hash-table :test 'equal))
       (richmd-mode--scan-tables (point-min) (point-max))
       (richmd-mode--fontify-setext-headings (point-min) (point-max))
       (richmd-mode--fontify-headings (point-min) (point-max))
@@ -1876,6 +2171,7 @@ Stores the resulting `face-remap-add-relative' cookies on
                richmd-mode-body-font-family))
         (code (richmd-mode--first-available-font
                richmd-mode-code-font-family))
+        (gutter (face-attribute 'fixed-pitch :family nil t))
         (tbl  (richmd-mode--first-available-font
                richmd-mode-table-font-family)))
     (when body
@@ -1884,6 +2180,12 @@ Stores the resulting `face-remap-add-relative' cookies on
     (when code
       (push (face-remap-add-relative 'fixed-pitch :family code)
             richmd-mode--font-cookies))
+    ;; A wrapped row uses blanks in the gutter where the first row uses digits.
+    (when (stringp gutter)
+      (dolist (face '(line-number line-number-current-line
+                      line-number-major-tick line-number-minor-tick))
+        (push (face-remap-add-relative face :family gutter)
+              richmd-mode--font-cookies)))
     (when tbl
       (dolist (face '(richmd-mode-table-face
                       richmd-mode-table-rule-face
@@ -1959,6 +2261,10 @@ Stores the resulting `face-remap-add-relative' cookies on
    ((and richmd-mode (not richmd-mode--body-cookie))
     (richmd-mode--enter-display)
     (richmd-mode--enter-editing)
+    (setq richmd-mode--had-local-substring-filter
+          (local-variable-p 'filter-buffer-substring-function))
+    (add-function :around (local 'filter-buffer-substring-function)
+                  #'richmd-mode--filter-substring)
     (add-hook 'after-change-functions #'richmd-mode--schedule-refresh nil t)
     (add-hook 'post-command-hook #'richmd-mode--reveal-at-point nil t)
     (add-hook 'change-major-mode-hook #'richmd-mode--disable nil t)
@@ -1968,6 +2274,12 @@ Stores the resulting `face-remap-add-relative' cookies on
    ((and (not richmd-mode) richmd-mode--body-cookie)
     (remove-hook 'change-major-mode-hook #'richmd-mode--disable t)
     (remove-hook 'post-command-hook #'richmd-mode--reveal-at-point t)
+    (remove-function (local 'filter-buffer-substring-function)
+                     #'richmd-mode--filter-substring)
+    (when (and (not richmd-mode--had-local-substring-filter)
+               (eq filter-buffer-substring-function
+                   (default-value 'filter-buffer-substring-function)))
+      (kill-local-variable 'filter-buffer-substring-function))
     (remove-hook 'after-change-functions #'richmd-mode--schedule-refresh t)
     (remove-hook 'kill-buffer-hook #'richmd-mode--cancel-refresh t)
     (remove-hook 'display-line-numbers-mode-hook #'richmd-mode-fontify-buffer t)
@@ -1975,7 +2287,9 @@ Stores the resulting `face-remap-add-relative' cookies on
     (richmd-mode--clear-overlays)
     (setq richmd-mode--revealed-span nil
           richmd-mode--revealed-markers nil
-          richmd-mode--link-defs nil)
+          richmd-mode--link-defs nil
+          richmd-mode--footnote-defs nil
+          richmd-mode--code-cache nil)
     (richmd-mode--exit-editing)
     (richmd-mode--exit-display))))
 

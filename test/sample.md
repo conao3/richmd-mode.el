@@ -34,6 +34,7 @@ and ~~strike **bold**~~. 日本語**太字**です。東京*斜体*と東京_未
 
 A link to the [project page](https://github.com/conao3/richmd-mode.el)
 and a bare reference: see [docs](https://example.com) for details.
+Click a link label to edit it, or use <kbd>C-c C-o</kbd> or Control-click to follow it.
 
 An inline image: ![project banner](https://raw.githubusercontent.com/conao3/files/master/blob/headers/png/richmd-mode.el.png)
 
@@ -44,7 +45,8 @@ also renders as a link.
 
 A [link with a title](<https://example.com/docs> 'Documentation') and
 [`code`](https://example.com) in a link label.
-Inline <kbd>Enter</kbd> and <!-- This comment is hidden. --> surrounding text.
+Press <kbd>Enter</kbd> to continue.<br>This starts a new visual line.
+An inline <!-- This comment is hidden. --> comment stays hidden.
 
 Reference-style links: see [the repo][repo] or the [docs][] for help.
 
@@ -52,6 +54,7 @@ Reference-style links: see [the repo][repo] or the [docs][] for help.
 [docs]: https://example.com/docs "Documentation"
 
 Footnotes: a claim that needs sourcing[^src] and another one[^2].
+Follow either marker, then use <kbd>C-u C-SPC</kbd> to return.
 
 [^src]: A primary source backing the claim.
 [^2]: Some additional context that lives at the bottom of the page.
@@ -99,7 +102,8 @@ Footnotes: a claim that needs sourcing[^src] and another one[^2].
 3. Third item
 4. A long ordered item wraps under its text when the window is narrow. The continuation stays aligned with the first word of the item.
 
-- A list item with an indented continuation.
+- A list item with an indented continuation
+  that joins the same rendered paragraph.
 
   A second paragraph stays aligned with the item text when it wraps.
 
@@ -109,8 +113,8 @@ Footnotes: a claim that needs sourcing[^src] and another one[^2].
 
 ### Task list
 
-- [ ] Open task
-- [X] Completed task
+- [ ] Click the square or press <kbd>C-c C-c</kbd> to complete this task.
+- [X] Click the text to edit this completed task.
 1) [ ] An ordered task
 - [ ] A long open task wraps under its text when the window is narrow. The continuation stays aligned after the checkbox, with both lines in the same task.
 
@@ -131,7 +135,7 @@ plain preformatted text
 no language tag
 ```
 
-Fenced block with a language tag:
+The language tag enables syntax highlighting for this fenced block:
 
 ```emacs-lisp
 (defun richmd-mode-sample ()

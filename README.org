@@ -44,17 +44,21 @@ Supported Markdown constructs:
 - Unordered and ordered lists with hang-indented wrap, task list
   checkboxes (~- [ ]~ / ~- [x]~)
 - Fenced and 4-space indented code blocks; fenced blocks display the
-  language tag on a dedicated line
+  language tag on a dedicated line and highlight code using available Emacs modes
 - GFM pipe tables rendered as a single box-drawn grid with header
   row, inline formatting, and zebra-striped body rows
 - Horizontal rules
 - Footnote references ~[^id]~ and definitions ~[^id]: …~
+- YAML frontmatter at the beginning of the document, shown in a tinted block
+- Inline HTML keyboard labels ~<kbd>…</kbd>~ and visual line breaks
+  ~<br>~, ~<br/>~, and ~<br />~
 
 * Install
-Sample install code using [[https://github.com/conao3/leaf.el][leaf.el]].
+Install from GitHub with [[https://github.com/conao3/leaf.el#vc-keyword][leaf's ~:vc~ keyword]].
 
 #+begin_src emacs-lisp
-  (leaf richmd-mode :ensure t)
+  (leaf richmd-mode
+    :vc (:url "https://github.com/conao3/richmd-mode.el"))
 #+end_src
 
 * Usage
@@ -78,12 +82,18 @@ text retains its Markdown delimiters. Toggle
 ~richmd-mode-reveal-markup~ to non-nil to show inline markers
 automatically at point.
 
+- Press ~C-c C-o~, Control-click, or middle-click to follow a link
+  or jump to a footnote definition. Use ~C-u C-SPC~ to return from a
+  footnote jump. A plain left-click on link text places point for editing.
+- Press ~C-c C-c~ on a task line or click its checkbox to toggle it.
+  Click the task text to place point for editing.
+
 Buffer-wide refresh is handled automatically on edits via an idle
 timer.  To force a rebuild from Lisp call ~richmd-mode-fontify-buffer~.
 
 * Customize
-All faces are under the ~richmd-mode~ group and can be themed via
-~M-x customize-group RET richmd-mode RET~.
+Use ~M-x customize-group RET richmd RET~ to customize RichMD options
+and faces, including the ~richmd-mode-kbd-face~ used for keyboard labels.
 
 User options:
 
@@ -105,6 +115,9 @@ User options:
   face when the mode is enabled (default 1.0).
 - ~richmd-mode-list-bullet-indent~ — leading spaces inserted before
   unordered list bullets (default 4, matches GitHub's ~2em~).
+- ~richmd-mode-fontify-code-blocks~ — highlight language-tagged fences
+  (default t). When a language mode is unavailable, the block uses the
+  standard code face.
 - ~richmd-mode-code-block-margin~ — leading spaces shown before each
   fenced code block line (default 2).
 - ~richmd-mode-table-cell-padding~ — blank columns inserted on each
