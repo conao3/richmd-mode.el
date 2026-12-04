@@ -1,14 +1,18 @@
+---
+title: richmd-mode sample
+tags: [markdown, emacs]
+---
+
 # richmd-mode sample
 
 This buffer exercises every construct that `richmd-mode` renders.
 Toggle it with `M-x richmd-mode` and move point over the styled
 spans to edit their text in place.
 
-## Heading level 2
+## Heading level 2 with **bold**, `code`, and [a link](https://example.com)
 
 ### Heading level 3
-
-#### Heading level 4
+#### Adjacent heading level 4
 
 ##### Heading level 5
 
@@ -25,7 +29,8 @@ Setext-style heading 2
 Plain body text rendered with a proportional face, then **bold**,
 *italic*, _italic too_, ~~strikethrough~~ and `inline code`.
 
-Adjacent emphasis used to drop the second span: *one* *two* *three*.
+Adjacent emphasis: *one* *two* *three*. Nested styles: **bold _italic_**
+and ~~strike **bold**~~. 日本語**太字**です。東京*斜体*と東京_未強調_。
 
 A link to the [project page](https://github.com/conao3/richmd-mode.el)
 and a bare reference: see [docs](https://example.com) for details.
@@ -33,7 +38,13 @@ and a bare reference: see [docs](https://example.com) for details.
 An inline image: ![project banner](https://raw.githubusercontent.com/conao3/files/master/blob/headers/png/richmd-mode.el.png)
 
 Autolinks: <https://example.com> and bare URL https://example.org are
-both detected; an email <conao3@gmail.com> renders as a mailto link.
+both detected, including in parentheses (https://example.org) and before
+Japanese punctuation https://example.org。 An email <user@example.com>
+also renders as a link.
+
+A [link with a title](<https://example.com/docs> 'Documentation') and
+[`code`](https://example.com) in a link label.
+Inline <kbd>Enter</kbd> and <!-- This comment is hidden. --> surrounding text.
 
 Reference-style links: see [the repo][repo] or the [docs][] for help.
 
@@ -45,11 +56,18 @@ Footnotes: a claim that needs sourcing[^src] and another one[^2].
 [^src]: A primary source backing the claim.
 [^2]: Some additional context that lives at the bottom of the page.
 
+    This note continues with **formatted text** in a second paragraph.
+
 ## Blockquotes
 
 > A single-level blockquote.
 >
-> > A nested blockquote that draws two bars.
+> > ### A nested blockquote
+> > - [X] A task in the quote with a footnote[^2].
+> >
+> > ```c++
+> > auto result = value * value;
+> > ```
 
 ## Alerts
 
@@ -81,10 +99,19 @@ Footnotes: a claim that needs sourcing[^src] and another one[^2].
 3. Third item
 4. A long ordered item wraps under its text when the window is narrow. The continuation stays aligned with the first word of the item.
 
+- A list item with an indented continuation.
+
+  A second paragraph stays aligned with the item text when it wraps.
+
+  ```tsx
+  const message = "**literal text**";
+  ```
+
 ### Task list
 
 - [ ] Open task
-- [x] Completed task
+- [X] Completed task
+1) [ ] An ordered task
 - [ ] A long open task wraps under its text when the window is narrow. The continuation stays aligned after the checkbox, with both lines in the same task.
 
 ## Horizontal rule
@@ -163,8 +190,8 @@ Inline code keeps its markers: `**stars**` and ``a`b``.
 
 Label | Value
 ----- | -----
-東京 | Left \| right
-Kyoto | Text
+東京 🧪 | Left \| right
+Kyoto | A footnote[^2]
 
 ~~~text
 Tildes can fence code that contains `backticks` or **stars**.
@@ -190,3 +217,9 @@ Label | Details | Right
 _italic_ | ~~struck~~ plus **strong** | 200
 plain | `a\|b` and left \| right | —
 mixed | **bold _nested_** and ![icon](photo.png) | 4
+
+| One column |
+| ---------- |
+|            |
+
+## Heading at the end of the sample

@@ -208,10 +208,12 @@ list of visual rows."
   (with-temp-buffer
     (insert content)
     (richmd-mode 1)
-    (let ((region (car richmd-mode--table-regions)))
-      (when region
-        (let* ((rbeg (car region))
-               (rend (cdr region))
+    (let ((table (cl-find-if (lambda (ov) (overlay-get ov 'richmd-mode-table))
+                             richmd-mode--overlays)))
+      (when table
+        (let* ((rbeg (overlay-start table))
+               (end (overlay-end table))
+               (rend (if (eq (char-before end) ?\n) (1- end) end))
                (parts "")
                (pos rbeg))
           (while (< pos rend)
@@ -578,6 +580,154 @@ list of visual rows."
           (length (cl-remove-if-not
                    (lambda (ov) (overlay-get ov 'richmd-mode))
                    (overlays-in (point-min) (point-max))))))))
+
+(defun richmd-mode-tests--property-at (text property)
+  "Return PROPERTY at the first occurrence of TEXT in the current buffer."
+  (save-excursion
+    (goto-char (point-min))
+    (search-forward text)
+    (get-char-property (- (point) (length text)) property)))
+
+(cort-deftest richmd-mode-frontmatter
+  '((:equal '(richmd-mode-code-block-face richmd-mode-heading-1-face richmd-mode-hr-face)
+            (with-temp-buffer
+              (insert "---\n# Metadata\n\nname: **literal**\n---\n# Heading\n\n***\n")
+              (richmd-mode 1)
+              (mapcar (lambda (text) (richmd-mode-tests--property-at text 'face))
+                      '("**literal**" "Heading" "***"))))
+    (:equal '(richmd-mode-heading-2-face richmd-mode-heading-rule-face richmd-mode-hr-face)
+            (richmd-mode-tests--faces-in "---\nA normal heading\n---\n"))
+    (:equal '(richmd-mode-hr-face)
+            (richmd-mode-tests--faces-in "---\nname: unfinished"))))
+
+(cort-deftest richmd-mode-heading-rules-without-blank-lines
+  '((:equal '(richmd-mode-bold-face richmd-mode-code-face richmd-mode-link-face nil t t)
+            (with-temp-buffer
+              (insert "# **strong** and `code`\n#not-heading\n## [docs](url)")
+              (richmd-mode 1)
+              (list (richmd-mode-tests--property-at "strong" 'face)
+                    (richmd-mode-tests--property-at "code" 'face)
+                    (richmd-mode-tests--property-at "docs" 'face)
+                    (richmd-mode-tests--property-at "#not-heading" 'face)
+                    (save-excursion
+                      (goto-char (point-min))
+                      (string-prefix-p "\n" (get-char-property (line-end-position)
+                                                               'before-string)))
+                    (cl-some (lambda (ov) (equal (overlay-get ov 'after-string) "\n "))
+                             (overlays-in (point-max) (point-max))))))))
+
+(cort-deftest richmd-mode-nested-inline-objects
+  '((:equal '(richmd-mode-bold-face richmd-mode-code-face richmd-mode-italic-face
+              richmd-mode-link-face richmd-mode-strikethrough-face)
+            (richmd-mode-tests--faces-in
+             (concat "日本語**bold _italic_** 日本語*斜体* 東京_生_ "
+                     "[**label**](url) [`literal`](url) ~~strike **bold**~~")))
+    (:equal nil (richmd-mode-tests--faces-in "東京_生_を含む"))
+    (:equal '(richmd-mode-code-face richmd-mode-link-face)
+            (richmd-mode-tests--faces-in
+             "[`label`](<relative path> 'a `title`')"))
+    (:equal '("relative path" "url" "url" "https://example.com" "https://example.com/a_(b)")
+            (with-temp-buffer
+              (insert "[One](<relative path> 'a title') [Two](url (A title)) "
+                      "[Three](url \"a \\\"quoted\\\" title\") "
+                      "(https://example.com). https://example.com/a_(b)。")
+              (richmd-mode 1)
+              (mapcar (lambda (text) (richmd-mode-tests--property-at text 'help-echo))
+                      '("One" "Two" "Three" "https://example.com)." "https://example.com/a_(b)"))))
+    (:equal '(nil nil nil richmd-mode-bold-face)
+            (with-temp-buffer
+              (insert "A <!-- **comment** and `ticks` --> "
+                      "<kbd title='https://example.com'>Enter</kbd><br> **visible**")
+              (richmd-mode 1)
+              (list (richmd-mode-tests--property-at "comment" 'face)
+                    (richmd-mode-tests--property-at "ticks" 'face)
+                    (richmd-mode-tests--property-at "https://example.com" 'help-echo)
+                    (richmd-mode-tests--property-at "visible" 'face))))
+    (:equal '(richmd-mode-code-face richmd-mode-heading-2-face)
+            (richmd-mode-tests--faces-in
+             "`<!-- inline literal -->`\n\n<!--\n# Hidden\n```\n-->\n## Visible"))))
+
+(cort-deftest richmd-mode-container-content
+  '((:equal '(richmd-mode-heading-3-face "☑" richmd-mode-code-block-face
+              richmd-mode-code-block-lang-face richmd-mode-bold-face)
+            (with-temp-buffer
+              (insert "> [!note]\n>\n> > ### Heading\n> > 1) [X] Task\n"
+                      "> > ```c++\n> > **inside**\n> > ```\n\n"
+                      "**outside**")
+              (richmd-mode 1)
+              (list (richmd-mode-tests--property-at "Heading" 'face)
+                    (richmd-mode-tests--property-at "[X]" 'display)
+                    (richmd-mode-tests--property-at "inside" 'face)
+                    (richmd-mode-tests--property-at "c++" 'face)
+                    (richmd-mode-tests--property-at "outside" 'face))))
+    (:equal '(richmd-mode-bold-face richmd-mode-code-block-lang-face richmd-mode-code-block-face)
+            (with-temp-buffer
+              (insert "- First item\n\n  **second paragraph**\n\n"
+                      "  ```tsx\n  **still typing**")
+              (richmd-mode 1)
+              (mapcar (lambda (text) (richmd-mode-tests--property-at text 'face))
+                      '("second paragraph" "tsx" "still typing"))))
+    (:equal '(richmd-mode-code-block-face richmd-mode-bold-face)
+            (with-temp-buffer
+              (insert "- Item\n\n      **indented code**\n\n  **continuation**")
+              (richmd-mode 1)
+              (mapcar (lambda (text) (richmd-mode-tests--property-at text 'face))
+                      '("indented code" "continuation"))))
+    (:equal '(richmd-mode-bold-face richmd-mode-italic-face)
+            (with-temp-buffer
+              (insert "[^ref]: Definition\n"
+                      "    first **continuation**\n\n"
+                      "    _another paragraph_\n\n"
+                      "- See [^ref]\n> See [^ref]\n\n"
+                      "| Ref |\n| --- |\n| [^ref] |")
+              (richmd-mode 1)
+              (mapcar (lambda (text) (richmd-mode-tests--property-at text 'face))
+                      '("continuation" "another paragraph"))))
+    (:equal '("      " "      ")
+            (with-temp-buffer
+              (insert "- Item\n\n  Continuation\n")
+              (richmd-mode 1)
+              (list (richmd-mode-tests--property-at "Item" 'wrap-prefix)
+                    (richmd-mode-tests--property-at "Continuation" 'wrap-prefix))))))
+
+(cort-deftest richmd-mode-table-boundaries
+  '((:equal '("┏━━━━━━━┓" "┃  One  ┃" "┣━━━━━━━┫" "┃  a|b  ┃" "┗━━━━━━━┛")
+            (richmd-mode-tests--table-displays "One\n| --- |\n| `a\\|b` |"))
+    (:equal '("┏━━━━┓" "┃    ┃" "┣━━━━┫" "┃    ┃" "┗━━━━┛")
+            (richmd-mode-tests--table-displays "||\n| --- |\n||"))
+    (:equal '("┏━━━━━━┳━━━━━━┓" "┃  a   ┃  b   ┃" "┣━━━━━━╋━━━━━━┫"
+              "┃  `x  ┃  y`  ┃" "┗━━━━━━┻━━━━━━┛")
+            (richmd-mode-tests--table-displays "| a | b |\n| --- | --- |\n| `x|y` |"))
+    (:equal nil (richmd-mode-tests--table-displays "# ATX | heading\n--- | ---\n"))
+    (:equal '("┏━━━━━┓" "┃  a  ┃" "┣━━━━━┫" "┗━━━━━┛")
+            (richmd-mode-tests--table-displays "| a |\n| --- |\n#"))))
+
+(cort-deftest richmd-mode-live-refresh
+  '((:equal '(t t t t)
+            (with-temp-buffer
+              (text-mode)
+              (buffer-enable-undo)
+              (insert "| h |\n| --- |\n| text |")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "text")
+              (insert "表")
+              (let ((position (point)) (original (buffer-string)))
+                (save-restriction
+                  (narrow-to-region (- position 3) position)
+                  (richmd-mode-fontify-buffer))
+                (let ((same (and (= (point) position) (equal original (buffer-string))))
+                      (rendered (richmd-mode-tests--property-at "text表" 'richmd-mode-table)))
+                  (goto-char (point-min))
+                  (forward-line 1)
+                  (delete-region (point) (line-end-position))
+                  (richmd-mode-fontify-buffer)
+                  (let ((cleared (not (richmd-mode-tests--property-at "text表" 'richmd-mode-table))))
+                    (richmd-mode -1)
+                    (list same rendered cleared
+                          (and (null richmd-mode--refresh-timer)
+                               (null (overlays-in (point-min) (point-max)))
+                               (not (text-properties-at (point-min))))))))))))
 
 (provide 'richmd-mode-tests)
 
