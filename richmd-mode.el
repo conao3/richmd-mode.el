@@ -949,7 +949,7 @@ underline is `---'."
 (defun richmd-mode--string-pixel-width (string)
   "Measure STRING using the current buffer's face remapping."
   (if (>= emacs-major-version 31)
-      (apply #'string-pixel-width string (list (current-buffer)))
+      (funcall (symbol-function 'string-pixel-width) string (current-buffer))
     (let ((remaps face-remapping-alist)
           (table buffer-display-table)
           (tabs tab-width))
@@ -1040,7 +1040,8 @@ underline is `---'."
                (overlays-at pos))))
 
 (defun richmd-mode--fontify-inline-code (beg end)
-  "Render inline code delimited by equal-length backtick runs in BEG..END."
+  "Render inline code between BEG and END.
+The opening and closing backtick sequences must have the same length."
   (save-excursion
     (goto-char beg)
     (while (re-search-forward "`+" end t)
