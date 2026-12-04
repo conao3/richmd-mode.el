@@ -74,16 +74,18 @@ Footnotes: a claim that needs sourcing[^src] and another one[^2].
   - Nested item (deeper bullet glyph)
     - Even deeper
 - Back to top level
+- A long unordered item wraps under its text when the window is narrow. The continuation stays aligned without adding spaces to the Markdown source.
 
 1. Ordered item
 2. Second item
 3. Third item
+4. A long ordered item wraps under its text when the window is narrow. The continuation stays aligned with the first word of the item.
 
 ### Task list
 
 - [ ] Open task
 - [x] Completed task
-- [ ] Another open task
+- [ ] A long open task wraps under its text when the window is narrow. The continuation stays aligned after the checkbox, with both lines in the same task.
 
 ## Horizontal rule
 
@@ -132,6 +134,14 @@ A centered column:
 | a   | first     |
 | bb  | second    |
 | ccc | third row |
+
+Empty and omitted body cells:
+
+| Name  | Role   |
+|:------|:-------|
+| Alice |        |
+| Bob
+| Cara  | Editor | ignored |
 
 A borderless table is intentionally left as-is (v1 limitation):
 

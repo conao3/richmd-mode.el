@@ -95,7 +95,7 @@ User options:
 - ~richmd-mode-image-prefix~ — glyph inserted before image alt text.
 - ~richmd-mode-alert-titles~ — alist mapping alert types (~NOTE~,
   ~TIP~, ~IMPORTANT~, ~WARNING~, ~CAUTION~) to their display titles.
-- ~richmd-mode-line-spacing~ — buffer-local ~line-spacing~ override.
+- ~richmd-mode-line-spacing~ — extra spacing below source lines outside rendered tables.
   Defaults to nil because positive values break the connected
   table-grid look.
 - ~richmd-mode-text-scale~ — ~:height~ multiplier applied to the body

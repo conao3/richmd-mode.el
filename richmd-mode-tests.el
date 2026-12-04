@@ -255,6 +255,121 @@ list of visual rows."
             (richmd-mode-tests--table-displays
              "this | is not | a table\n"))))
 
+(cort-deftest richmd-mode-table-ragged-rows
+  '((:equal '("┏━━━━━━━┳━━━━━━┓"
+              "┃  Key  ┃  ID  ┃"
+              "┣━━━━━━━╋━━━━━━┫"
+              "┃       ┃   1  ┃"
+              "┃  a    ┃      ┃"
+              "┃  b    ┃  23  ┃"
+              "┗━━━━━━━┻━━━━━━┛")
+            (richmd-mode-tests--table-displays
+             "| Key | ID |\n| --- | --: |\n|| 1 |  \n| a\n| b | 23 | ignored |"))
+    (:equal '("┏━━━━━┓" "┃  h  ┃" "┣━━━━━┫" "┗━━━━━┛")
+            (richmd-mode-tests--table-displays "| h |\n| --- |"))
+    (:equal nil
+            (richmd-mode-tests--table-displays "| a | b |\n| --- |\n| c |"))
+    (:equal '(5 0 0 0)
+            (with-temp-buffer
+              (insert "Prose\n\n| a |\n| - |\n| b |\n")
+              (let ((richmd-mode-line-spacing 5))
+                (richmd-mode 1))
+              (goto-char (point-min))
+              (let (spacing)
+                (while (search-forward "\n" nil t)
+                  (push (get-char-property (1- (point)) 'line-spacing) spacing))
+                (cdr (nreverse spacing)))))))
+
+(cort-deftest richmd-mode-prose-soft-breaks
+  '((:equal '((1 . " ") (5 . " ") (15 . " "))
+            (with-temp-buffer
+              (insert "First line\n second line\n\n# Heading\n"
+                      "One line\nsecond line  \nthird line\\\nfourth line\n"
+                      "- list\n> quote\n\n"
+                      "Ordinary prose before a heading\nSetext\n---\n"
+                      "After setext\nsecond line\n\n"
+                      "Name | Role\n--- | ---\nSomeone | Editor\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (let (breaks)
+                (while (search-forward "\n" nil t)
+                  (let ((display (get-char-property (1- (point)) 'display)))
+                    (when (equal display " ")
+                      (push (cons (1- (line-number-at-pos)) display) breaks))))
+                (nreverse breaks))))))
+
+(cort-deftest richmd-mode-heading-rule-cursor
+  '((:equal '(nil t nil)
+            (with-temp-buffer
+              (insert "# Heading\n\nBody\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (let ((eol (line-end-position)))
+                (mapcar (lambda (offset)
+                          (get-pos-property (+ eol offset) 'cursor-intangible))
+                        '(0 1 2)))))))
+
+(cort-deftest richmd-mode-untagged-fence-margin
+  '((:equal "  "
+            (with-temp-buffer
+              (insert "```\nfirst\nsecond\n```\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (forward-line 1)
+              (get-char-property (point) 'before-string)))))
+
+(cort-deftest richmd-mode-spaced-nested-blockquote
+  '((:equal '(richmd-mode-quote-bar-face nil richmd-mode-quote-bar-face)
+            (with-temp-buffer
+              (insert "> > Quote\n")
+              (richmd-mode 1)
+              (let ((bars (get-char-property (point-min) 'display)))
+                (mapcar (lambda (pos) (get-text-property pos 'face bars))
+                        '(0 2 3)))))))
+
+(cort-deftest richmd-mode-restores-buffer-state
+  '((:equal '(t t t (other (richmd-mode . t)) 7 t)
+            (with-temp-buffer
+              (insert "# Heading\n\n- list item\n")
+              (setq-local buffer-invisibility-spec '(other (richmd-mode . t)))
+              (setq-local line-spacing 7)
+              (visual-line-mode 1)
+              (add-text-properties (point-min) (point-max)
+                                   '(wrap-prefix "  " line-height t line-spacing 9
+                                     cursor-intangible sample rear-nonsticky (face)))
+              (let ((original (buffer-string))
+                    (foreign (make-overlay (point-min) (point-max))))
+                (richmd-mode 1)
+                (richmd-mode 1)
+                (narrow-to-region 12 (point-max))
+                (richmd-mode-fontify-buffer)
+                (richmd-mode -1)
+                (widen)
+                (list (equal-including-properties original (buffer-string))
+                      (equal (overlays-in (point-min) (point-max)) (list foreign))
+                      (null richmd-mode--overlays)
+                      buffer-invisibility-spec line-spacing visual-line-mode))))
+    (:equal '(t nil)
+            (with-temp-buffer
+              (insert "- list item\n")
+              (setq-local buffer-invisibility-spec t)
+              (richmd-mode 1)
+              (richmd-mode 1)
+              (richmd-mode -1)
+              (list buffer-invisibility-spec visual-line-mode)))
+    (:equal '(other)
+            (with-temp-buffer
+              (setq-local buffer-invisibility-spec '(other))
+              (richmd-mode 1)
+              (richmd-mode -1)
+              buffer-invisibility-spec))
+    (:equal nil
+            (with-temp-buffer
+              (insert "# Heading\n\n- list item\n")
+              (richmd-mode 1)
+              (fundamental-mode)
+              (overlays-in (point-min) (point-max))))))
+
 (cort-deftest richmd-mode-toggle-clears-overlays
   '((:= 0
         (with-temp-buffer
