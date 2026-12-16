@@ -1046,6 +1046,38 @@ list of visual rows."
             (richmd-mode-tests--table-displays
              "| Label | n |\n| --- | ---: |\n| **東京**<br>é | 12 |\n| ok | 3 |"))))
 
+(cort-deftest richmd-mode-rolls-back-on-activation-error
+  '((:equal '("simulated fontify failure" nil nil nil t nil nil t 7 t t)
+            (with-temp-buffer
+              (insert "# Heading\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n**bold**\n")
+              (setq-local buffer-invisibility-spec t)
+              (setq-local line-spacing 7)
+              (let ((original (buffer-string))
+                    (foreign (make-overlay (point-min) (point-max)))
+                    (err nil))
+                (cl-letf (((symbol-function 'richmd-mode--fontify-headings)
+                           (lambda (_beg _end)
+                             (error "simulated fontify failure"))))
+                  (condition-case e
+                      (richmd-mode 1)
+                    (error (setq err (error-message-string e)))))
+                (let ((after-err
+                       (list err
+                             richmd-mode
+                             richmd-mode--body-cookie
+                             richmd-mode--overlays
+                             (equal (overlays-in (point-min) (point-max))
+                                    (list foreign))
+                             (memq #'richmd-mode--schedule-refresh
+                                   after-change-functions)
+                             (memq #'richmd-mode--reveal-at-point
+                                   post-command-hook)
+                             buffer-invisibility-spec
+                             line-spacing
+                             (equal-including-properties original (buffer-string)))))
+                  (richmd-mode 1)
+                  (append after-err (list (not (null richmd-mode))))))))))
+
 (provide 'richmd-mode-tests)
 
 ;;; richmd-mode-tests.el ends here

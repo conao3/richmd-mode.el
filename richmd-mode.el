@@ -2279,14 +2279,14 @@ Stores the resulting `face-remap-add-relative' cookies on
 
 (defun richmd-mode--enter-display ()
   "Apply buffer-local display settings for `richmd-mode'."
+  (setq richmd-mode--had-local-line-spacing
+        (local-variable-p 'line-spacing)
+        richmd-mode--saved-line-spacing line-spacing)
   (unless (or (eq buffer-invisibility-spec t)
               (memq 'richmd-mode buffer-invisibility-spec)
               (assq 'richmd-mode buffer-invisibility-spec))
     (add-to-invisibility-spec 'richmd-mode)
     (setq richmd-mode--added-invisibility t))
-  (setq richmd-mode--had-local-line-spacing
-        (local-variable-p 'line-spacing))
-  (setq richmd-mode--saved-line-spacing line-spacing)
   (setq-local line-spacing 0)
   (unless (bound-and-true-p visual-line-mode)
     (visual-line-mode 1)
@@ -2326,43 +2326,54 @@ Stores the resulting `face-remap-add-relative' cookies on
     (remove-from-invisibility-spec 'richmd-mode)
     (setq richmd-mode--added-invisibility nil)))
 
+(defun richmd-mode--teardown ()
+  "Revert hooks, overlays, and display state applied by `richmd-mode'."
+  (remove-hook 'change-major-mode-hook #'richmd-mode--disable t)
+  (remove-hook 'post-command-hook #'richmd-mode--reveal-at-point t)
+  (remove-function (local 'filter-buffer-substring-function)
+                   #'richmd-mode--filter-substring)
+  (when (and (not richmd-mode--had-local-substring-filter)
+             (eq filter-buffer-substring-function
+                 (default-value 'filter-buffer-substring-function)))
+    (kill-local-variable 'filter-buffer-substring-function))
+  (remove-hook 'after-change-functions #'richmd-mode--schedule-refresh t)
+  (remove-hook 'kill-buffer-hook #'richmd-mode--cancel-refresh t)
+  (remove-hook 'display-line-numbers-mode-hook #'richmd-mode-fontify-buffer t)
+  (richmd-mode--cancel-refresh)
+  (richmd-mode--clear-overlays)
+  (setq richmd-mode--link-defs nil
+        richmd-mode--footnote-defs nil
+        richmd-mode--code-cache nil)
+  (richmd-mode--exit-editing)
+  (richmd-mode--exit-display))
+
 ;;;###autoload
 (define-minor-mode richmd-mode
   "Toggle rich rendering of Markdown buffers via overlays."
   :lighter " RichMd"
   (cond
    ((and richmd-mode (not richmd-mode--body-cookie))
-    (richmd-mode--enter-display)
-    (richmd-mode--enter-editing)
-    (setq richmd-mode--had-local-substring-filter
-          (local-variable-p 'filter-buffer-substring-function))
-    (add-function :around (local 'filter-buffer-substring-function)
-                  #'richmd-mode--filter-substring)
-    (add-hook 'after-change-functions #'richmd-mode--schedule-refresh nil t)
-    (add-hook 'post-command-hook #'richmd-mode--reveal-at-point nil t)
-    (add-hook 'change-major-mode-hook #'richmd-mode--disable nil t)
-    (add-hook 'kill-buffer-hook #'richmd-mode--cancel-refresh nil t)
-    (add-hook 'display-line-numbers-mode-hook #'richmd-mode-fontify-buffer nil t)
-    (richmd-mode-fontify-buffer))
+    (let ((ok nil))
+      (unwind-protect
+          (progn
+            (richmd-mode--enter-display)
+            (richmd-mode--enter-editing)
+            (setq richmd-mode--had-local-substring-filter
+                  (local-variable-p 'filter-buffer-substring-function))
+            (add-function :around (local 'filter-buffer-substring-function)
+                          #'richmd-mode--filter-substring)
+            (add-hook 'after-change-functions #'richmd-mode--schedule-refresh nil t)
+            (add-hook 'post-command-hook #'richmd-mode--reveal-at-point nil t)
+            (add-hook 'change-major-mode-hook #'richmd-mode--disable nil t)
+            (add-hook 'kill-buffer-hook #'richmd-mode--cancel-refresh nil t)
+            (add-hook 'display-line-numbers-mode-hook #'richmd-mode-fontify-buffer nil t)
+            (richmd-mode-fontify-buffer)
+            (setq ok t))
+        (unless ok
+          (setq richmd-mode nil)
+          (richmd-mode--teardown)))))
    ((and (not richmd-mode) richmd-mode--body-cookie)
-    (remove-hook 'change-major-mode-hook #'richmd-mode--disable t)
-    (remove-hook 'post-command-hook #'richmd-mode--reveal-at-point t)
-    (remove-function (local 'filter-buffer-substring-function)
-                     #'richmd-mode--filter-substring)
-    (when (and (not richmd-mode--had-local-substring-filter)
-               (eq filter-buffer-substring-function
-                   (default-value 'filter-buffer-substring-function)))
-      (kill-local-variable 'filter-buffer-substring-function))
-    (remove-hook 'after-change-functions #'richmd-mode--schedule-refresh t)
-    (remove-hook 'kill-buffer-hook #'richmd-mode--cancel-refresh t)
-    (remove-hook 'display-line-numbers-mode-hook #'richmd-mode-fontify-buffer t)
-    (richmd-mode--cancel-refresh)
-    (richmd-mode--clear-overlays)
-    (setq richmd-mode--link-defs nil
-          richmd-mode--footnote-defs nil
-          richmd-mode--code-cache nil)
-    (richmd-mode--exit-editing)
-    (richmd-mode--exit-display))))
+    (richmd-mode--teardown))))
 
 (defun richmd-mode--disable ()
   "Disable the renderer before changing major modes."
