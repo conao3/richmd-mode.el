@@ -1078,6 +1078,40 @@ list of visual rows."
                   (richmd-mode 1)
                   (append after-err (list (not (null richmd-mode))))))))))
 
+(cort-deftest richmd-mode-quote-and-alert-wrap-prefix
+  '((:equal '(richmd-mode-alert-note-bar-face
+              "   "
+              richmd-mode-quote-bar-face
+              (richmd-mode-quote-bar-face nil richmd-mode-quote-bar-face)
+              richmd-mode-quote-bar-face
+              t
+              t
+              t)
+            (with-temp-buffer
+              (insert "> [!NOTE]\n"
+                      "> Alert body line\n\n"
+                      "> Quoted body\n"
+                      "> > Nested quote\n\n"
+                      "> - Quoted list item\n")
+              (put-text-property (point-min) (point-max) 'wrap-prefix "orig")
+              (let ((original (buffer-string)))
+                (richmd-mode 1)
+                (let* ((alert-wp (richmd-mode-tests--property-at "Alert body" 'wrap-prefix))
+                       (quote-wp (richmd-mode-tests--property-at "Quoted body" 'wrap-prefix))
+                       (nested-wp (richmd-mode-tests--property-at "Nested quote" 'wrap-prefix))
+                       (qlist-wp (richmd-mode-tests--property-at "Quoted list" 'wrap-prefix))
+                       (copied (filter-buffer-substring (point-min) (point-max))))
+                  (richmd-mode -1)
+                  (list (get-text-property 0 'face alert-wp)
+                        (substring-no-properties alert-wp)
+                        (get-text-property 0 'face quote-wp)
+                        (mapcar (lambda (pos) (get-text-property pos 'face nested-wp))
+                                '(0 2 3))
+                        (get-text-property 0 'face qlist-wp)
+                        (> (length qlist-wp) (length quote-wp))
+                        (equal-including-properties original copied)
+                        (equal-including-properties original (buffer-string)))))))))
+
 (provide 'richmd-mode-tests)
 
 ;;; richmd-mode-tests.el ends here

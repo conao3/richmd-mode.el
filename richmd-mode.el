@@ -612,16 +612,19 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
     (richmd-mode--restore-wrap 0 (length string) string)
     string))
 
-(defun richmd-mode--set-list-wrap (prefix item)
+(defun richmd-mode--set-wrap (prefix item)
   "Use PREFIX to wrap the current source line, which belongs to ITEM."
   (let ((pos (line-beginning-position))
         (end (min (1+ (line-end-position)) (point-max))))
     (with-silent-modifications
       (while (< pos end)
-        (let ((next (next-single-property-change pos 'wrap-prefix nil end))
-              (saved (get-text-property pos 'wrap-prefix)))
+        (let* ((next (min (next-single-property-change pos 'wrap-prefix nil end)
+                          (next-single-property-change pos 'richmd-mode-wrap nil end)))
+               (existing (get-text-property pos 'richmd-mode-wrap))
+               (saved (if existing (cdr existing)
+                        (get-text-property pos 'wrap-prefix))))
           (add-text-properties pos next (list 'wrap-prefix prefix
-                                               'richmd-mode-wrap (cons item saved)))
+                                              'richmd-mode-wrap (cons item saved)))
           (setq pos next))))))
 
 (defun richmd-mode--in-table-p (pos)
@@ -1326,6 +1329,14 @@ underline is `---'."
                (make-list depth (propertize "  " 'face (if body (list face body) face)))
                (propertize " " 'face body))))
 
+(defun richmd-mode--quote-wrap-prefix (line-beg bar-start bar-end body-beg bars)
+  "Build a `wrap-prefix' string with BARS for a quote or alert line.
+LINE-BEG..BAR-START preserves leading indentation and BAR-END..BODY-BEG
+preserves the separator space after the quote markers."
+  (concat (buffer-substring-no-properties line-beg bar-start)
+          bars
+          (buffer-substring-no-properties bar-end body-beg)))
+
 (defun richmd-mode--fontify-alerts (beg end)
   "Fontify GitHub Alerts (`> [!NOTE]' …) between BEG and END."
   (save-excursion
@@ -1341,19 +1352,25 @@ underline is `---'."
                                            (downcase type))))
                (bar-face (intern (format "richmd-mode-alert-%s-bar-face"
                                          (downcase type))))
-               (title (or (cdr (assoc type richmd-mode-alert-titles)) type)))
+               (title (or (cdr (assoc type richmd-mode-alert-titles)) type))
+               (header-bars (richmd-mode--quote-bars 1 bar-face)))
           (richmd-mode--make-overlay
            (match-beginning 1) (match-end 1)
            'face bar-face 'richmd-mode-alert t
-           'display (richmd-mode--quote-bars 1 bar-face))
+           'display header-bars)
           (richmd-mode--make-overlay
            (match-end 1) (match-end 0)
            'face title-face
            'display (propertize (concat " " title) 'face title-face))
+          (richmd-mode--set-wrap
+           (concat (buffer-substring-no-properties (match-beginning 0) (match-beginning 1))
+                   header-bars " ")
+           nil)
           (forward-line 1)
           (while (and (< (point) end)
                       (looking-at "^[ \t]*\\(>\\(?:[ \t]*>\\)*\\)[ \t]?\\([^\n]*\\)$"))
-            (let* ((protected (get-char-property (point) 'richmd-mode-verbatim))
+            (let* ((line-beg (match-beginning 0))
+                   (protected (get-char-property (point) 'richmd-mode-verbatim))
                    (bar-start (match-beginning 1))
                    (bar-end (match-end 1))
                    (body (match-beginning 2)))
@@ -1364,13 +1381,18 @@ underline is `---'."
                                       "\\)\\{" (number-to-string (1- protected)) "\\}"))
                   (setq bar-end (match-end 0))))
               (unless (eq protected t)
-                (richmd-mode--make-overlay
-                 bar-start bar-end 'richmd-mode-alert t
-                 'display (richmd-mode--quote-bars
-                           (cl-count ?> (buffer-substring-no-properties bar-start bar-end))
-                           bar-face))
-                (unless protected
-                  (richmd-mode--style-quote-body body)))
+                (let ((bars (richmd-mode--quote-bars
+                             (cl-count ?> (buffer-substring-no-properties bar-start bar-end))
+                             bar-face)))
+                  (richmd-mode--make-overlay
+                   bar-start bar-end 'richmd-mode-alert t
+                   'display bars)
+                  (unless protected
+                    (richmd-mode--style-quote-body body)
+                    (richmd-mode--set-wrap
+                     (richmd-mode--quote-wrap-prefix
+                      line-beg bar-start bar-end body bars)
+                     nil))))
               (forward-line 1))))))))
 
 (defun richmd-mode--fontify-quotes (beg end)
@@ -1390,13 +1412,21 @@ underline is `---'."
                        (format "\\{%d\\}" (1- protected))
                      "*")
                    "\\)[ \t]?"))
-          (let ((depth (cl-count ?> (match-string-no-properties 1))))
+          (let* ((bar-start (match-beginning 1))
+                 (bar-end (match-end 1))
+                 (body (match-end 0))
+                 (depth (cl-count ?> (match-string-no-properties 1)))
+                 (bars (richmd-mode--quote-bars depth 'richmd-mode-quote-bar-face)))
             (richmd-mode--make-overlay
-             (match-beginning 1) (match-end 1)
-             'display (richmd-mode--quote-bars depth 'richmd-mode-quote-bar-face)
+             bar-start bar-end
+             'display bars
              'face (when (= depth 1) 'richmd-mode-quote-bar-face))
             (unless protected
-              (richmd-mode--style-quote-body (match-end 0))))))
+              (richmd-mode--style-quote-body body)
+              (richmd-mode--set-wrap
+               (richmd-mode--quote-wrap-prefix
+                line bar-start bar-end body bars)
+               nil)))))
       (forward-line 1))))
 
 (defun richmd-mode--style-quote-body (beg)
@@ -1478,8 +1508,7 @@ underline is `---'."
                        (checkbox (when task
                                    (if (string-blank-p (match-string-no-properties 4))
                                        richmd-mode-task-open richmd-mode-task-done)))
-                       (item-prefix (concat base checkbox (match-string-no-properties 5)))
-                       (hanging (concat quote-prefix item-prefix)))
+                       (item-prefix (concat base checkbox (match-string-no-properties 5))))
                   (cond
                    (ordered
                     (richmd-mode--make-overlay marker-beg marker-end
@@ -1491,8 +1520,9 @@ underline is `---'."
                     (richmd-mode--make-overlay task (match-end 3) 'display checkbox 'keymap richmd-mode--checkbox-map
                                                'mouse-face 'highlight 'help-echo "Toggle checkbox"
                                                'richmd-mode-literal t))
-                  (richmd-mode--set-list-wrap
-                   (richmd-mode--indent-display hanging (string-width hanging))
+                  (richmd-mode--set-wrap
+                   (concat quote-prefix
+                           (richmd-mode--indent-display item-prefix (string-width item-prefix)))
                    marker-beg)
                   (push (list (+ indent (length marker) (length padding))
                               item-prefix marker-beg)
@@ -1500,13 +1530,12 @@ underline is `---'."
                (parents
                 (let* ((extra (make-string (- indent (caar parents)) ?\s))
                        (base (concat (cadar parents) extra))
-                       (hanging (concat quote-prefix base))
                        (indent-display (richmd-mode--indent-display base (string-width base))))
                   (richmd-mode--make-overlay
                    quote-end indent-end
                    'display (or (get-text-property 0 'display indent-display) indent-display))
-                  (richmd-mode--set-list-wrap
-                   (richmd-mode--indent-display hanging (string-width hanging))
+                  (richmd-mode--set-wrap
+                   (concat quote-prefix indent-display)
                    (nth 2 (car parents)))))))))
         (forward-line 1)))))
 (defun richmd-mode--escaped-p (pos)
