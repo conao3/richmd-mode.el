@@ -895,6 +895,157 @@ list of visual rows."
                   (append props (list (and (equal-including-properties original (buffer-string))
                                            (not (overlays-in (point-min) (point-max))))))))))))
 
+
+(cort-deftest richmd-mode-heading-navigation
+  '((:equal '("Setext" "Quoted" "First" "Last" t)
+            (with-temp-buffer
+              (insert "# First\n\n~~~\n# Not a heading\n~~~\n\n"
+                      "Setext\n======\n\n> ### Quoted\n\n## Last")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (let ((text (lambda () (buffer-substring-no-properties
+                                      (point) (line-end-position)))))
+                (list (progn (call-interactively (key-binding (kbd "C-c C-n")))
+                             (funcall text))
+                      (progn (richmd-mode-next-heading 1) (funcall text))
+                      (let ((current-prefix-arg 2))
+                        (call-interactively (key-binding (kbd "C-c C-p")))
+                        (funcall text))
+                      (progn (richmd-mode-previous-heading -3) (funcall text))
+                      (let ((pos (point)))
+                        (condition-case nil
+                            (progn (richmd-mode-next-heading 1) nil)
+                          (user-error (= pos (point)))))))))
+    (:equal '("New" t t t)
+            (with-temp-buffer
+              (insert "# Outside\n\nText\n\n## New\n\n## Outside again")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (search-forward "Text")
+              (let ((beg (line-beginning-position))
+                    (end (save-excursion (forward-line 3) (point))))
+                (goto-char beg)
+                (insert "## Inserted\n")
+                (narrow-to-region beg (+ end (length "## Inserted\n")))
+                (let ((end (point-max)))
+                  (richmd-mode-next-heading 1)
+                  (list (buffer-substring-no-properties (point) (line-end-position))
+                        (condition-case nil
+                            (progn (richmd-mode-next-heading 1) nil)
+                          (user-error t))
+                        (and (= (point-min) beg) (= (point-max) end))
+                        (null richmd-mode--refresh-timer))))))))
+
+(cort-deftest richmd-mode-fence-indentation
+  '((:equal '(richmd-mode-code-block-face richmd-mode-code-block-face
+              richmd-mode-bold-face)
+            (with-temp-buffer
+              (insert "> - Item\n>   ~~~text\n>   **before**\n>\n"
+                      ">   **after**\n>   ~~~~\n> **outside**")
+              (richmd-mode 1)
+              (mapcar (lambda (word) (richmd-mode-tests--property-at word 'face))
+                      '("before" "after" "outside"))))
+    (:equal '(richmd-mode-code-block-face richmd-mode-bold-face 8)
+            (with-temp-buffer
+              (setq-local tab-width 8)
+              (insert "- Item\n  ```text\n\t**literal**\n\t```\n**outside**")
+              (richmd-mode 1)
+              (list (richmd-mode-tests--property-at "literal" 'face)
+                    (richmd-mode-tests--property-at "outside" 'face)
+                    tab-width)))
+    (:equal '(richmd-mode-code-block-face richmd-mode-bold-face)
+            (with-temp-buffer
+              (insert "> > - Item\n> >   ~~~text\n> >   **literal**\n> **outside**")
+              (richmd-mode 1)
+              (list (richmd-mode-tests--property-at "literal" 'face)
+                    (richmd-mode-tests--property-at "outside" 'face))))))
+
+(cort-deftest richmd-mode-reveal-nested-markup
+  '((:equal '(("_" "_") ("**" "**") nil)
+            (with-temp-buffer
+              (insert "A **bold _italic_ word** outside")
+              (let ((richmd-mode-reveal-markup t)
+                    (markers (lambda ()
+                               (save-restriction
+                                 (widen)
+                                 (mapcar #'richmd-mode--marker-text
+                                         richmd-mode--revealed-markers)))))
+                (richmd-mode 1)
+                (goto-char (point-min))
+                (search-forward "italic")
+                (let ((inner
+                       (save-restriction
+                         (narrow-to-region (- (point) 3) (point))
+                         (richmd-mode--reveal-at-point)
+                         (funcall markers))))
+                  (search-forward "word")
+                  (richmd-mode--reveal-at-point)
+                  (let ((outer (funcall markers)))
+                    (goto-char (point-max))
+                    (richmd-mode--reveal-at-point)
+                    (list inner outer (funcall markers)))))))
+    (:equal '(t t () ())
+            (with-temp-buffer
+              (insert "**bold** tail\n#")
+              (let ((richmd-mode-reveal-markup t))
+                (richmd-mode 1)
+                (goto-char (point-min))
+                (search-forward "bold")
+                (richmd-mode--reveal-at-point)
+                (let ((old-overlays (copy-sequence richmd-mode--overlays)))
+                  (goto-char (point-min))
+                  (insert "Prefix ")
+                  (let ((stable-reveal
+                         (progn (richmd-mode--reveal-at-point)
+                                (not (null richmd-mode--revealed-markers)))))
+                    (richmd-mode-fontify-buffer)
+                    (let ((old-cleared (not (cl-some #'overlay-buffer old-overlays))))
+                      (narrow-to-region (point) (1+ (point)))
+                      (richmd-mode -1)
+                      (widen)
+                      (list stable-reveal old-cleared richmd-mode--revealed-markers
+                            (cl-remove-if-not
+                             (lambda (ov) (overlay-get ov 'richmd-mode))
+                             (apply #'append (overlay-lists))))))))))))
+
+(cort-deftest richmd-mode-checkbox-fresh-and-accessible
+  '((:equal '(t t t t)
+            (with-temp-buffer
+              (insert "- [ ] task\n")
+              (richmd-mode 1)
+              (goto-char (point-min))
+              (insert "~~~\n")
+              (let ((protected
+                     (condition-case nil
+                         (progn (richmd-mode-toggle-checkbox) nil)
+                       (user-error (looking-at-p "- \\[ \\]")))))
+                (delete-region (point-min) (line-beginning-position))
+                (let ((beg (point))
+                      (end (line-end-position)))
+                  (narrow-to-region (+ beg 5) end)
+                  (let ((inaccessible
+                         (condition-case nil
+                             (progn (richmd-mode-toggle-checkbox) nil)
+                           (user-error t))))
+                    (widen)
+                    (narrow-to-region (+ beg 2) end)
+                    (richmd-mode-toggle-checkbox)
+                    (list protected inaccessible
+                          (save-excursion
+                            (goto-char (point-min))
+                            (looking-at-p "\\[x\\]"))
+                          (= (point-min) (+ beg 2))))))))))
+
+(cort-deftest richmd-mode-table-wide-rendered-width
+  '((:equal '("┏━━━━━━━━━━┳━━━━━━┓"
+              "┃  Label   ┃   n  ┃"
+              "┣━━━━━━━━━━╋━━━━━━┫"
+              "┃  東京 é  ┃  12  ┃"
+              "┃  ok      ┃   3  ┃"
+              "┗━━━━━━━━━━┻━━━━━━┛")
+            (richmd-mode-tests--table-displays
+             "| Label | n |\n| --- | ---: |\n| **東京**<br>é | 12 |\n| ok | 3 |"))))
+
 (provide 'richmd-mode-tests)
 
 ;;; richmd-mode-tests.el ends here

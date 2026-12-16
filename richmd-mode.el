@@ -412,6 +412,7 @@ and they are hidden once point leaves."
 
 (defvar richmd-mode--table-cell-face nil)
 (defvar-local richmd-mode--overlays nil)
+(defvar-local richmd-mode--heading-overlays nil)
 (defvar-local richmd-mode--enabled-visual-line nil)
 (defvar-local richmd-mode--enabled-cursor-intangible nil)
 (defvar-local richmd-mode--revealed-span nil)
@@ -438,7 +439,9 @@ and they are hidden once point leaves."
 (defvar-keymap richmd-mode-map
   :doc "Keymap for RichMD commands."
   "C-c C-o" #'richmd-mode-open-at-point
-  "C-c C-c" #'richmd-mode-toggle-checkbox)
+  "C-c C-c" #'richmd-mode-toggle-checkbox
+  "C-c C-n" #'richmd-mode-next-heading
+  "C-c C-p" #'richmd-mode-previous-heading)
 
 (defvar-keymap richmd-mode--link-map
   :doc "Mouse navigation bindings for rendered links and footnotes."
@@ -494,6 +497,35 @@ and they are hidden once point leaves."
   (interactive "e")
   (mouse-set-point event)
   (richmd-mode-open-at-point))
+
+(defun richmd-mode-next-heading (count)
+  "Move forward COUNT rendered headings, stopping at the heading text.
+With negative COUNT, move backward instead.  Stay within the accessible
+part of the buffer, and leave point unchanged if the heading is absent."
+  (interactive "p")
+  (unless richmd-mode
+    (user-error "RichMD mode is not enabled"))
+  (unless (zerop count)
+    (when richmd-mode--refresh-timer
+      (richmd-mode-fontify-buffer))
+    (let* ((forward (> count 0))
+           (edge (if forward (line-end-position) (line-beginning-position)))
+           (positions
+            (cl-loop for ov in richmd-mode--heading-overlays
+                     for pos = (overlay-start ov)
+                     when (and pos (<= (point-min) pos (point-max))
+                               (if forward (> pos edge) (< pos edge)))
+                     collect pos))
+           (target (nth (1- (abs count)) (sort positions (if forward #'< #'>)))))
+      (unless target
+        (user-error (if forward "No next heading" "No previous heading")))
+      (goto-char target))))
+
+(defun richmd-mode-previous-heading (count)
+  "Move backward COUNT rendered headings, stopping at the heading text.
+With negative COUNT, move forward instead."
+  (interactive "p")
+  (richmd-mode-next-heading (- count)))
 
 (defun richmd-mode--heading-face (level)
   "Return the face symbol for heading LEVEL."
@@ -553,7 +585,10 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
 (defun richmd-mode--clear-overlays ()
   "Remove overlays and wrap prefixes owned by the current renderer."
   (mapc #'delete-overlay richmd-mode--overlays)
-  (setq richmd-mode--overlays nil)
+  (setq richmd-mode--overlays nil
+        richmd-mode--heading-overlays nil
+        richmd-mode--revealed-span nil
+        richmd-mode--revealed-markers nil)
   (save-restriction
     (widen)
     (with-silent-modifications
@@ -626,18 +661,26 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
   "Regexp matching the checkbox state at the start of a task list item.")
 
 (defun richmd-mode-toggle-checkbox ()
-  "Toggle the task checkbox on the current line."
+  "Toggle the accessible task checkbox on the current line."
   (interactive)
-  (save-excursion
-    (beginning-of-line)
-    (unless (and (not (richmd-mode--in-code-block-p (point)))
-                 (looking-at richmd-mode--task-marker-regexp))
-      (user-error "No task checkbox on this line"))
-    (goto-char (match-beginning 1))
-    (let ((state (if (eq (char-after) ?\s) ?x ?\s)))
-      (atomic-change-group
-        (delete-char 1)
-        (insert-char state))))
+  (when richmd-mode--refresh-timer
+    (richmd-mode-fontify-buffer))
+  (let ((beg (point-min))
+        (end (point-max)))
+    (save-excursion
+      (save-restriction
+        (widen)
+        (beginning-of-line)
+        (unless (and (not (richmd-mode--in-code-block-p (point)))
+                     (looking-at richmd-mode--task-marker-regexp)
+                     (<= beg (1- (match-beginning 1)))
+                     (<= (1+ (match-end 1)) end))
+          (user-error "No accessible task checkbox on this line"))
+        (goto-char (match-beginning 1))
+        (let ((state (if (eq (char-after) ?\s) ?x ?\s)))
+          (atomic-change-group
+            (delete-char 1)
+            (insert-char state))))))
   (richmd-mode-fontify-buffer))
 
 (defun richmd-mode--mouse-toggle-checkbox (event)
@@ -650,7 +693,8 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
   "Render fenced code blocks between BEG and END."
   (save-excursion
     (goto-char beg)
-    (let (list-indents previous-depth)
+    (let ((tab-width 4) ; Markdown indentation uses four-column tab stops.
+          list-indents previous-depth)
       (while (< (point) end)
         (let ((line (point)))
           (cond
@@ -662,28 +706,27 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
             (forward-line 1))
            (t
             (looking-at (concat "\\(" richmd-mode--quote-prefix-regexp "*\\)"))
-            (let ((depth (cl-count ?> (match-string-no-properties 1)))
-                  (quote-end (match-end 0)))
-              (goto-char quote-end)
-              (skip-chars-forward " \t")
-              (let* ((indent (- (current-column)
-                                (save-excursion (goto-char quote-end) (current-column))))
-                     (marker (and (looking-at richmd-mode--list-marker-regexp)
-                                  (match-end 0))))
-                (unless (equal depth previous-depth)
-                  (setq list-indents nil previous-depth depth))
-                (unless (eolp)
-                  (while (and list-indents (< indent (car list-indents)))
-                    (pop list-indents)))
-                (when (and marker (<= indent (+ 3 (or (car list-indents) 0))))
-                  (push (+ indent (- marker (point))) list-indents)
-                  (goto-char marker))
-                (if (and (<= indent (+ 3 (or (car list-indents) 0)))
-                         (looking-at "\\(`\\{3,\\}\\|~\\{3,\\}\\)\\(.*\\)$")
-                         (or (eq (char-after) ?~)
-                             (not (string-search "`" (match-string-no-properties 2)))))
-                    (richmd-mode--render-fence line depth (or (car list-indents) 0) end)
-                  (forward-line 1)))))))))))
+            (let ((depth (cl-count ?> (match-string-no-properties 1))))
+              (goto-char (match-end 0))
+              (let ((base (current-column)))
+                (skip-chars-forward " \t")
+                (let* ((indent (- (current-column) base))
+                       (marker (and (looking-at richmd-mode--list-marker-regexp)
+                                    (match-end 0))))
+                  (unless (equal depth previous-depth)
+                    (setq list-indents nil previous-depth depth))
+                  (unless (eolp)
+                    (while (and list-indents (< indent (car list-indents)))
+                      (pop list-indents)))
+                  (when (and marker (<= indent (+ 3 (or (car list-indents) 0))))
+                    (goto-char marker)
+                    (push (- (current-column) base) list-indents))
+                  (if (and (<= indent (+ 3 (or (car list-indents) 0)))
+                           (looking-at "\\(`\\{3,\\}\\|~\\{3,\\}\\)\\(.*\\)$")
+                           (or (eq (char-after) ?~)
+                               (not (string-search "`" (match-string-no-properties 2)))))
+                      (richmd-mode--render-fence line depth (or (car list-indents) 0) end)
+                    (forward-line 1))))))))))))
 
 (defconst richmd-mode--code-languages
   '((("emacs-lisp" "elisp") emacs-lisp-mode)
@@ -808,15 +851,20 @@ TAG is the opening fence's info string."
          body-beg body-end closed close-end)
     (forward-line 1)
     (setq body-beg (point))
-    (while (and (< (point) end) (not closed)
-                (or (and (= depth 0) (looking-at-p "[ \t]*$"))
-                    (looking-at-p (concat quote " \\{" (number-to-string indent) "\\}"))))
-      (if (looking-at (concat quote " \\{" (number-to-string indent) ","
-                              (number-to-string (+ indent 3)) "\\}\\(" close "\\)"))
-          (progn
-            (setq closed (match-beginning 1) close-end (match-end 1) body-end (point))
-            (forward-line 1))
-        (forward-line 1)))
+    (while (and (< (point) end) (not closed) (looking-at quote)
+                (save-excursion
+                  (goto-char (match-end 0))
+                  (let ((base (current-column)))
+                    (skip-chars-forward " \t")
+                    (let ((columns (- (current-column) base)))
+                      (when (<= indent columns (+ indent 3))
+                        (when (looking-at close)
+                          (setq closed (point) close-end (match-end 0))))
+                      ;; A blank line can omit the list indent, but not its quote.
+                      (or (eolp) (>= columns indent))))))
+      (when closed
+        (setq body-end (point)))
+      (forward-line 1))
     (richmd-mode--make-overlay line (point) 'richmd-mode-verbatim
                                (if (> depth 0) depth t))
     (if empty
@@ -945,20 +993,27 @@ TAG is the opening fence's info string."
       (let* ((next (next-overlay-change beg))
              (overlays (reverse (overlays-at beg t)))
              (style face)
-             hidden)
+             hidden replacement)
         (dolist (ov overlays)
           (when (overlay-get ov 'richmd-mode)
             (when (or (overlay-get ov 'richmd-mode-marker)
                       (overlay-get ov 'richmd-mode-escaped))
               (setq hidden t))
+            (when (stringp (overlay-get ov 'display))
+              (setq replacement ov))
             (when-let* ((inline-face (overlay-get ov 'face)))
               (setq style (list inline-face style)))
             (when (and (= (overlay-start ov) beg) (overlay-get ov 'before-string))
               (push (overlay-get ov 'before-string) pieces))))
-        (unless hidden
+        (cond
+         (replacement
+          (when (= beg (overlay-start replacement))
+            (push (propertize (overlay-get replacement 'display) 'face style) pieces))
+          (setq next (overlay-end replacement)))
+         ((not hidden)
           (push (propertize (buffer-substring-no-properties beg (min end next))
                             'face style)
-                pieces))
+                pieces)))
         (setq beg next)))
     (apply #'concat (nreverse pieces))))
 
@@ -1179,10 +1234,11 @@ TOP and BOTTOM, when non-nil, contain the outer rules."
           (richmd-mode--make-overlay marker-beg text-beg 'invisible 'richmd-mode)
           (when close
             (richmd-mode--make-overlay close eol 'invisible 'richmd-mode))
-          (richmd-mode--make-overlay text-beg (or close eol)
-                                     'face face
-                                     'line-prefix nil
-                                     'wrap-prefix nil)
+          (push (richmd-mode--make-overlay text-beg (or close eol)
+                                           'face face
+                                           'line-prefix nil
+                                           'wrap-prefix nil)
+                richmd-mode--heading-overlays)
           (when (<= level 2)
             (richmd-mode--heading-rule eol)))))))
 
@@ -1227,10 +1283,11 @@ underline is `---'."
               (when (and (richmd-mode--paragraph-line-p tbeg tend)
                          (not (richmd-mode--in-code-block-p ubeg)))
                 (let ((face (richmd-mode--heading-face level)))
-                  (richmd-mode--make-overlay tbeg tend
-                                             'face face
-                                             'line-prefix nil
-                                             'wrap-prefix nil)
+                  (push (richmd-mode--make-overlay tbeg tend
+                                                   'face face
+                                                   'line-prefix nil
+                                                   'wrap-prefix nil)
+                        richmd-mode--heading-overlays)
                   (richmd-mode--make-overlay
                    ubeg uend
                    'face 'richmd-mode-heading-rule-face
@@ -1521,7 +1578,9 @@ underline is `---'."
      ((and (looking-at "<br[ \t]*/?>") (<= (match-end 0) end))
       (let ((start (point)))
         (goto-char (match-end 0))
-        (richmd-mode--make-overlay start (point) 'display "\n" 'richmd-mode-literal t)))
+        ;; Tables render each source line as one grid row.
+        (richmd-mode--make-overlay start (point) 'richmd-mode-literal t
+                                   'display (if richmd-mode--table-cell-face " " "\n"))))
      ((and (looking-at "<kbd>\\(.*?\\)</kbd>") (<= (match-end 0) end))
       (let ((start (point))
             (body (match-beginning 1))
@@ -2067,14 +2126,25 @@ Use alternate spelling for adjoining delimiters that would merge."
     (setq richmd-mode--enabled-delete-selection nil)))
 
 (defun richmd-mode--span-at-point ()
-  "Return the inline element span (BEG . END) covering point, or nil."
-  (let (span)
-    (dolist (ov (overlays-in (max (point-min) (1- (point)))
-                             (min (point-max) (1+ (point)))))
-      (let ((s (overlay-get ov 'richmd-mode-span)))
-        (when (and s (not (richmd-mode--in-table-p (point))) (>= (point) (car s)) (<= (point) (cdr s)))
-          (setq span s))))
-    span))
+  "Return the innermost revealable span at point, or nil.
+Prefer an element starting at point over one ending there."
+  (save-restriction
+    (widen)
+    (let ((pos (point)) inside adjacent)
+      (dolist (ov (overlays-in (max (point-min) (1- pos))
+                               (min (point-max) (1+ pos))))
+        (when-let* ((span (overlay-get ov 'richmd-mode-span)))
+          (let ((start (car span)) (end (cdr span)))
+            (when (and (<= start pos end)
+                       (not (richmd-mode--in-table-p start)))
+              (cond
+               ((= pos end)
+                (when (or (null adjacent) (> start (car adjacent)))
+                  (setq adjacent span)))
+               ((or (null inside)
+                    (< (- end start) (- (cdr inside) (car inside))))
+                (setq inside span)))))))
+      (or inside adjacent))))
 
 (defun richmd-mode--unreveal ()
   "Re-hide the markers of the currently revealed inline element."
@@ -2086,16 +2156,20 @@ Use alternate spelling for adjoining delimiters that would merge."
 
 (defun richmd-mode--reveal-at-point ()
   "Reveal markup of the inline element at point, hiding any previous one."
-  (let ((span (and richmd-mode-reveal-markup (richmd-mode--span-at-point))))
-    (unless (equal span richmd-mode--revealed-span)
-      (richmd-mode--unreveal)
-      (when span
-        (dolist (ov (overlays-in (car span) (cdr span)))
-          (when (and (overlay-get ov 'richmd-mode-marker)
-                     (equal (overlay-get ov 'richmd-mode-span) span))
-            (overlay-put ov 'invisible nil)
-            (push ov richmd-mode--revealed-markers)))
-        (setq richmd-mode--revealed-span span)))))
+  ;; Span coordinates belong to the last render and can be stale after edits.
+  (unless richmd-mode--refresh-timer
+    (let ((span (and richmd-mode-reveal-markup (richmd-mode--span-at-point))))
+      (unless (equal span richmd-mode--revealed-span)
+        (richmd-mode--unreveal)
+        (when span
+          (save-restriction
+            (widen)
+            (dolist (ov (overlays-in (car span) (cdr span)))
+              (when (and (overlay-get ov 'richmd-mode-marker)
+                         (equal (overlay-get ov 'richmd-mode-span) span))
+                (overlay-put ov 'invisible nil)
+                (push ov richmd-mode--revealed-markers))))
+          (setq richmd-mode--revealed-span span))))))
 
 (defun richmd-mode--fontify-inlines (beg end)
   "Render inline Markdown between BEG and END."
@@ -2111,28 +2185,27 @@ Use alternate spelling for adjoining delimiters that would merge."
   (interactive)
   (when richmd-mode
     (richmd-mode--cancel-refresh)
-    (save-restriction
-      (widen)
-      (richmd-mode--clear-overlays)
-      (richmd-mode--scan-frontmatter (point-min) (point-max))
-      (let ((richmd-mode--previous-code-cache richmd-mode--code-cache))
-        (setq richmd-mode--code-cache (make-hash-table :test 'equal))
-        (richmd-mode--scan-code-blocks (point-min) (point-max)))
-      (richmd-mode--scan-indented-code-blocks (point-min) (point-max))
-      (richmd-mode--scan-link-defs (point-min) (point-max))
-      (setq richmd-mode--footnote-defs (make-hash-table :test 'equal))
-      (richmd-mode--scan-tables (point-min) (point-max))
-      (richmd-mode--fontify-setext-headings (point-min) (point-max))
-      (richmd-mode--fontify-headings (point-min) (point-max))
-      (richmd-mode--fontify-horizontal-rule (point-min) (point-max))
-      (richmd-mode--fontify-alerts (point-min) (point-max))
-      (richmd-mode--fontify-quotes (point-min) (point-max))
-      (richmd-mode--fontify-lists (point-min) (point-max))
-      (richmd-mode--fontify-inlines (point-min) (point-max))
-      (richmd-mode--reflow-prose (point-min) (point-max))
-      (richmd-mode--style-newlines (point-min) (point-max)))
-    (setq richmd-mode--revealed-span nil
-          richmd-mode--revealed-markers nil)
+    (save-match-data
+      (save-restriction
+        (widen)
+        (richmd-mode--clear-overlays)
+        (richmd-mode--scan-frontmatter (point-min) (point-max))
+        (let ((richmd-mode--previous-code-cache richmd-mode--code-cache))
+          (setq richmd-mode--code-cache (make-hash-table :test 'equal))
+          (richmd-mode--scan-code-blocks (point-min) (point-max)))
+        (richmd-mode--scan-indented-code-blocks (point-min) (point-max))
+        (richmd-mode--scan-link-defs (point-min) (point-max))
+        (setq richmd-mode--footnote-defs (make-hash-table :test 'equal))
+        (richmd-mode--scan-tables (point-min) (point-max))
+        (richmd-mode--fontify-setext-headings (point-min) (point-max))
+        (richmd-mode--fontify-headings (point-min) (point-max))
+        (richmd-mode--fontify-horizontal-rule (point-min) (point-max))
+        (richmd-mode--fontify-alerts (point-min) (point-max))
+        (richmd-mode--fontify-quotes (point-min) (point-max))
+        (richmd-mode--fontify-lists (point-min) (point-max))
+        (richmd-mode--fontify-inlines (point-min) (point-max))
+        (richmd-mode--reflow-prose (point-min) (point-max))
+        (richmd-mode--style-newlines (point-min) (point-max))))
     (richmd-mode--reveal-at-point)))
 
 (defun richmd-mode--cancel-refresh ()
@@ -2285,9 +2358,7 @@ Stores the resulting `face-remap-add-relative' cookies on
     (remove-hook 'display-line-numbers-mode-hook #'richmd-mode-fontify-buffer t)
     (richmd-mode--cancel-refresh)
     (richmd-mode--clear-overlays)
-    (setq richmd-mode--revealed-span nil
-          richmd-mode--revealed-markers nil
-          richmd-mode--link-defs nil
+    (setq richmd-mode--link-defs nil
           richmd-mode--footnote-defs nil
           richmd-mode--code-cache nil)
     (richmd-mode--exit-editing)

@@ -47,7 +47,8 @@ Supported Markdown constructs:
 - Fenced and 4-space indented code blocks; fenced blocks display the
   language tag on a dedicated line and highlight code using available Emacs modes
 - GFM pipe tables rendered as a single box-drawn grid with header
-  row, inline formatting, and zebra-striped body rows
+  row, inline formatting, and zebra-striped body rows. Inline HTML breaks
+  inside a table cell display as spaces so they do not split the grid.
 - Horizontal rules
 - Footnote references ~[^id]~ and definitions ~[^id]: …~
 - YAML frontmatter at the beginning of the document, shown in a tinted block
@@ -88,6 +89,9 @@ automatically at point.
   footnote jump. A plain left-click on link text places point for editing.
 - Press ~C-c C-c~ on a task line or click its checkbox to toggle it.
   Click the task text to place point for editing.
+- Press ~C-c C-n~ or ~C-c C-p~ to go to the next or previous rendered
+  heading. These commands skip headings inside code blocks, respect
+  narrowing, and accept a numeric prefix to move by several headings.
 
 Buffer-wide refresh is handled automatically on edits via an idle
 timer.  To force a rebuild from Lisp call ~richmd-mode-fontify-buffer~.
@@ -128,10 +132,11 @@ User options:
 - ~richmd-mode-table~ — when non-nil, render GFM pipe tables with
   box-drawing borders.
 - ~richmd-mode-reveal-markup~ — when non-nil, reveal raw markers of
-  the inline element at point.
+  the innermost inline element at point. Table cells stay rendered so
+  the grid remains aligned.
 
 ~richmd-mode~ turns on ~visual-line-mode~ in the buffer so long source
-lines wrap by word; it is disabled again on toggle-off.
+lines wrap by word. Toggling RichMD off leaves it on if it was already enabled.
 
 * Information
 ** Community
@@ -161,6 +166,7 @@ Below operation flow is recommended.
   emacs richmd-mode.el              # Edit something you want
 
   make test                         # Test richmd-mode
+  make lint                         # Check package metadata, byte compilation, and docs
   git commit -am "brabra"           # Commit (auto-run test before commit)
   # </edit loop>
 
