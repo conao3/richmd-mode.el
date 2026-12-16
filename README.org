@@ -107,6 +107,8 @@ User options:
   ~--fontStack-sansSerif~.
 - ~richmd-mode-code-font-family~ — candidate monospace families
   for code; mirrors GitHub's ~--fontStack-monospace~.
+- ~richmd-mode-table-font-family~ — candidate monospace families
+  used for box-drawing table grids.
 - ~richmd-mode-image-prefix~ — glyph inserted before image alt text.
 - ~richmd-mode-alert-titles~ — alist mapping alert types (~NOTE~,
   ~TIP~, ~IMPORTANT~, ~WARNING~, ~CAUTION~) to their display titles.
