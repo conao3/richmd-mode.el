@@ -20,7 +20,8 @@
   - [[#contributors][Contributors]]
 
 * Description
-[[https://github.com/conao3/richmd-mode.el][https://raw.githubusercontent.com/conao3/files/master/blob/richmd-mode.el/richmd-mode.gif]]
+#+html: <p><img src="docs/assets/demo.png" alt="richmd-mode rendering headings, alerts, a GFM pipe table, a fenced code block, and task checkboxes in Emacs" width="840"></p>
+Sample Markdown rendered with Emacs 31.1 and the ~modus-operandi~ theme.
 
 ~richmd-mode~ is a minor mode that overlays a Markdown buffer to
 visually match how GitHub renders it: proportional body text, large
