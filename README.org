@@ -35,11 +35,12 @@ Supported Markdown constructs:
 
 - ATX headings (~#~ … ~######~) and setext headings (~Title\n====~ /
   ~Title\n----~)
-- Bold and italic with asterisks or underscores,
-  strikethrough, inline code
+- Bold and italic with asterisks or underscores, including nested runs,
+  strikethrough with one or two tildes, inline code
 - Inline links ~[text](url)~, images ~![alt](url)~, autolinks
   ~<url>~ / ~<email>~, bare ~http(s)~ URLs, reference-style links
   ~[text][id]~ and definitions ~[id]: url~
+  with an optional title. Link text can span the lines of a paragraph.
 - Blockquotes (nested) and GitHub alerts: ~[!NOTE]~, ~[!TIP]~,
   ~[!IMPORTANT]~, ~[!WARNING]~, ~[!CAUTION]~
 - Unordered and ordered lists with hang-indented wrap, task list

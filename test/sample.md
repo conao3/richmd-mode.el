@@ -227,3 +227,18 @@ mixed | **bold _nested_** and ![icon](photo.png) | 4
 |            |
 
 ## Heading at the end of the sample
+
+## Delimiter runs and link syntax
+
+**Bold with *nested italic***, ***bold** inside italic*, and ~one tilde~.
+**https://example.com** and https://example.com/__init__/a keep their exact URLs.
+A [link label that continues
+on the next line](https://example.com) and a [reference][Spaced  Label].
+
+[spaced label]:https://example.com/a\(b\) 'Title'
+
+  Indented setext heading
+  ---
+
+### Code directly after a heading
+    indented code

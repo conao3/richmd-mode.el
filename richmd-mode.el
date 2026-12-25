@@ -455,6 +455,10 @@ and they are hidden once point leaves."
   "<down-mouse-1>" #'ignore
   "<mouse-1>" #'richmd-mode--mouse-toggle-checkbox)
 
+(defun richmd-mode--file-url (file)
+  "Return the file URL of FILE, encoding characters that delimit URL parts."
+  (concat "file://" (url-hexify-string file (append '(?/ ?:) url-unreserved-chars))))
+
 (defun richmd-mode-open-at-point ()
   "Follow the link or jump to the footnote definition at point."
   (interactive)
@@ -479,16 +483,19 @@ and they are hidden once point leaves."
         ((string-prefix-p "//" url) (concat "https:" url))
         ((and buffer-file-name
               (or (string-prefix-p "#" url) (string-empty-p url)))
-         (concat "file://" (url-encode-url buffer-file-name) url))
+         (concat (richmd-mode--file-url buffer-file-name) url))
         (t url))))
      (t
       (let* ((parts (split-string url "#"))
-             (file (expand-file-name (url-unhex-string (car parts))
+             (file (expand-file-name (decode-coding-string
+                                      (url-unhex-string
+                                       (encode-coding-string (car parts) 'utf-8))
+                                      'utf-8)
                                      (if buffer-file-name
                                          (file-name-directory buffer-file-name)
                                        default-directory))))
         (if (cdr parts)
-            (browse-url (concat "file://" (url-encode-url file) "#"
+            (browse-url (concat (richmd-mode--file-url file) "#"
                                 (mapconcat #'identity (cdr parts) "#")))
           (find-file file)))))))
 
@@ -651,15 +658,23 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
                                    'face 'richmd-mode-code-block-face)))))
 
 (defconst richmd-mode--quote-prefix-regexp
-  "\\(?:[ \t]*>[ \t]?\\)"
-  "Regexp for one blockquote marker and its padding.")
+  "\\(?:\\(?:[ \t]*>\\)+[ \t]?\\)?"
+  "Regexp for all blockquote markers on a line, including none.
+Padding is optional only after the last marker, so each line has a single
+match and deeply nested quotes take linear time.")
+
+(defun richmd-mode--quote-depth-regexp (depth)
+  "Return a regexp for exactly DEPTH blockquote markers and their padding."
+  (if (> depth 0)
+      (format "\\(?:[ \t]*>\\)\\{%d\\}[ \t]?" depth)
+    ""))
 
 (defconst richmd-mode--list-marker-regexp
   "\\(?:[-*+]\\|[0-9]\\{1,9\\}[.)]\\)[ \t]+"
   "Regexp for a list marker followed by padding.")
 
 (defconst richmd-mode--task-marker-regexp
-  (concat "^" richmd-mode--quote-prefix-regexp "*[ \t]*"
+  (concat "^" richmd-mode--quote-prefix-regexp "[ \t]*"
           richmd-mode--list-marker-regexp "\\[\\([ xX]\\)\\]\\(?:[ \t]\\|$\\)")
   "Regexp matching the checkbox state at the start of a task list item.")
 
@@ -708,7 +723,7 @@ CB..CE the visible content shown with FACE plus CONTENT-PROPS."
              'richmd-mode-verbatim t 'display "")
             (forward-line 1))
            (t
-            (looking-at (concat "\\(" richmd-mode--quote-prefix-regexp "*\\)"))
+            (looking-at (concat "\\(" richmd-mode--quote-prefix-regexp "\\)"))
             (let ((depth (cl-count ?> (match-string-no-properties 1))))
               (goto-char (match-end 0))
               (let ((base (current-column)))
@@ -845,8 +860,7 @@ TAG is the opening fence's info string."
          (tag (string-trim (match-string-no-properties 2)))
          (empty (string-empty-p tag))
          (open-end (line-end-position))
-         (quote (concat "\\(?:" richmd-mode--quote-prefix-regexp "\\)\\{"
-                        (number-to-string depth) "\\}"))
+         (quote (richmd-mode--quote-depth-regexp depth))
          (close (concat (regexp-quote fence)
                         (regexp-quote (substring fence 0 1)) "*[ \t]*$"))
          (margin (propertize (make-string richmd-mode-code-block-margin ?\s)
@@ -931,7 +945,9 @@ TAG is the opening fence's info string."
                          (looking-at richmd-mode--list-marker-regexp))
                     (goto-char (match-end 0))
                     (push (current-column) indents))))
-                (setq can-start nil)
+                (setq can-start
+                      (or (looking-at-p " \\{0,3\\}#\\{1,6\\}\\(?:[ \t]\\|$\\)")
+                          (richmd-mode--thematic-break-p)))
                 (forward-line 1)))))))))))
 
 (defun richmd-mode--table-row (beg end)
@@ -1221,7 +1237,7 @@ TOP and BOTTOM, when non-nil, contain the outer rules."
   (save-excursion
     (goto-char beg)
     (while (re-search-forward
-            (concat "^" richmd-mode--quote-prefix-regexp "*"
+            (concat "^" richmd-mode--quote-prefix-regexp
                     " \\{0,3\\}\\(#\\{1,6\\}\\)\\(?:[ \t]+\\(.*\\)\\|$\\)")
             end t)
       (unless (richmd-mode--in-code-block-p (match-beginning 0))
@@ -1231,9 +1247,9 @@ TOP and BOTTOM, when non-nil, contain the outer rules."
                (marker-beg (match-beginning 1))
                (text-beg (or (match-beginning 2) eol))
                (close (save-excursion
-                        (goto-char text-beg)
+                        (goto-char (match-end 1))
                         (when (re-search-forward "[ \t]+#+[ \t]*$" eol t)
-                          (match-beginning 0)))))
+                          (max text-beg (match-beginning 0))))))
           (richmd-mode--make-overlay marker-beg text-beg 'invisible 'richmd-mode)
           (when close
             (richmd-mode--make-overlay close eol 'invisible 'richmd-mode))
@@ -1273,14 +1289,14 @@ this takes precedence over horizontal-rule recognition when the
 underline is `---'."
   (save-excursion
     (goto-char beg)
-    (while (re-search-forward "^\\(=+\\|-+\\)[ \t]*$" end t)
+    (while (re-search-forward "^ \\{0,3\\}\\(=+\\|-+\\)[ \t]*$" end t)
       (let* ((ubeg (match-beginning 1))
              (uend (match-end 1))
              (under (char-after ubeg))
              (level (if (eq under ?=) 1 2)))
-        (when (> ubeg (point-min))
+        (when (> (match-beginning 0) (point-min))
           (save-excursion
-            (goto-char (1- ubeg))
+            (goto-char (1- (match-beginning 0)))
             (let ((tbeg (line-beginning-position))
                   (tend (line-end-position)))
               (when (and (richmd-mode--paragraph-line-p tbeg tend)
@@ -1377,8 +1393,7 @@ preserves the separator space after the quote markers."
               (when (numberp protected)
                 (save-excursion
                   (goto-char bar-start)
-                  (looking-at (concat ">\\(?:" richmd-mode--quote-prefix-regexp
-                                      "\\)\\{" (number-to-string (1- protected)) "\\}"))
+                  (looking-at (concat ">" (richmd-mode--quote-depth-regexp (1- protected))))
                   (setq bar-end (match-end 0))))
               (unless (eq protected t)
                 (let ((bars (richmd-mode--quote-bars
@@ -1407,10 +1422,10 @@ preserves the separator space after the quote markers."
                     (eq protected t))
           (goto-char line)
           (looking-at
-           (concat "[ \t]*\\(>" richmd-mode--quote-prefix-regexp
+           (concat "[ \t]*\\(>"
                    (if (numberp protected)
-                       (format "\\{%d\\}" (1- protected))
-                     "*")
+                       (richmd-mode--quote-depth-regexp (1- protected))
+                     richmd-mode--quote-prefix-regexp)
                    "\\)[ \t]?"))
           (let* ((bar-start (match-beginning 1))
                  (bar-end (match-end 1))
@@ -1463,7 +1478,7 @@ preserves the separator space after the quote markers."
   "Render list items and their hanging indentation between BEG and END."
   (save-excursion
     (goto-char beg)
-    (let ((prefix (concat "^\\(" richmd-mode--quote-prefix-regexp "*\\)\\([ \t]*\\)"))
+    (let ((prefix (concat "^\\(" richmd-mode--quote-prefix-regexp "\\)\\([ \t]*\\)"))
           parents previous-depth)
       (while (< (point) end)
         (unless (richmd-mode--in-code-block-p (point))
@@ -1672,6 +1687,27 @@ preserves the separator space after the quote markers."
            (eq (get-char-code-property outside 'general-category) 'Zs)
            (richmd-mode--emphasis-punctuation-p outside))))
 
+(defun richmd-mode--emphasis-opener (openers char size both)
+  "Return the tail of OPENERS starting at a match for a closing run.
+The run has SIZE copies of CHAR, and BOTH is non-nil if it can also open.
+Each opener has the form (CHAR SIZE BOTH START . STOP), innermost first."
+  (cl-loop for tail on openers
+           for (opener-char opener-size opener-both) = (car tail)
+           when (and (eq char opener-char)
+                     (if (eq char ?~)
+                         (= size opener-size)
+                       ;; CommonMark emphasis rules 9 and 10.
+                       (or (not (or both opener-both))
+                           (/= 0 (% (+ size opener-size) 3))
+                           (= 0 (% size 3) (% opener-size 3)))))
+           return tail))
+
+(defun richmd-mode--emphasis-pair-size (char opener closer)
+  "Return how many copies of CHAR pair up in runs of OPENER and CLOSER copies."
+  (cond ((or (eq char ?~) (= 3 opener closer)) opener)
+        ((and (> opener 1) (> closer 1)) 2)
+        (t 1)))
+
 (defun richmd-mode--fontify-emphasis (beg end)
   "Render paired emphasis or strikethrough delimiters in BEG..END."
   (save-excursion
@@ -1694,29 +1730,38 @@ preserves the separator space after the quote markers."
                     paragraph-end nil))
             (setq last-line line))
           (unless (or (> size 3)
-                      (and (eq char ?~) (/= size 2))
+                      (and (eq char ?~) (> size 2))
                       (richmd-mode--escaped-p opening)
                       (richmd-mode--inline-literal-p opening)
                       (richmd-mode--thematic-break-p))
             (let* ((underscore (eq char ?_))
+                   (can-open (and left (or (not underscore) (not right)
+                                           (richmd-mode--emphasis-punctuation-p before))))
                    (can-close (and right (or (not underscore) (not left)
-                                              (richmd-mode--emphasis-punctuation-p after))))
-                   (match (and can-close (assoc marker openers))))
-              (cond
-               (match
-                (let ((start (cdr match)))
+                                             (richmd-mode--emphasis-punctuation-p after))))
+                   (both (and can-open can-close))
+                   match)
+              (while (and can-close (< opening finish)
+                          (setq match (richmd-mode--emphasis-opener
+                                       openers char size both)))
+                (pcase-let* ((`(,_ ,opener-size ,opener-both ,start . ,stop) (car match))
+                             (count (richmd-mode--emphasis-pair-size
+                                     char (- stop start) (- finish opening))))
                   (richmd-mode--make-inline
-                   start (+ start size) (+ start size) opening opening finish
+                   (- stop count) stop stop opening opening (+ opening count)
                    (cond ((eq char ?~) 'richmd-mode-strikethrough-face)
-                         ((= size 1) 'richmd-mode-italic-face)
-                         ((= size 2) 'richmd-mode-bold-face)
-                         (t '(richmd-mode-bold-face richmd-mode-italic-face)))))
-                (setq openers (cdr (memq match openers))))
-               ((and left (or (not underscore) (not right)
-                              (richmd-mode--emphasis-punctuation-p before)))
+                         ((= count 1) 'richmd-mode-italic-face)
+                         ((= count 2) 'richmd-mode-bold-face)
+                         (t '(richmd-mode-bold-face richmd-mode-italic-face))))
+                  (cl-incf opening count)
+                  (setq openers (cdr match))
+                  (when (< start (- stop count))
+                    (push `(,char ,opener-size ,opener-both ,start . ,(- stop count))
+                          openers))))
+              (when (and can-open (< opening finish))
                 (unless paragraph-end
                   (setq paragraph-end (richmd-mode--inline-paragraph-end end)))
-                (push (cons marker opening) openers))))))))))
+                (push `(,char ,size ,both ,opening . ,finish) openers)))))))))
 
 (defun richmd-mode--fontify-escapes (beg end)
   "Hide backslashes escaping ASCII punctuation between BEG and END."
@@ -1807,26 +1852,41 @@ and does not start a block construct."
            nl (1+ nl) 'face (unless code 'default)
            'line-spacing richmd-mode-line-spacing))))))
 
+(defconst richmd-mode--link-title-regexp
+  (concat "\\(?:\"\\(?:\\\\.\\|[^\"\\\n]\\)*\""
+          "\\|'\\(?:\\\\.\\|[^'\\\n]\\)*'"
+          "\\|(\\(?:\\\\.\\|[^()\\\n]\\)*)\\)")
+  "Regexp matching a quoted or parenthesized link title.")
+
+(defun richmd-mode--unescape-url (url)
+  "Remove the backslashes that escape ASCII punctuation in URL."
+  (replace-regexp-in-string "\\\\\\([!-/:-@[-`{-~]\\)" "\\1" url))
+
+(defun richmd-mode--normalize-label (label)
+  "Return LABEL in the form used to compare reference and footnote labels."
+  (save-match-data
+    (downcase (string-trim (replace-regexp-in-string "[ \t\n]+" " " label)))))
+
 (defun richmd-mode--scan-link-defs (beg end)
   "Collect reference link definitions in BEG..END and hide their lines."
   (setq richmd-mode--link-defs (make-hash-table :test 'equal))
   (save-excursion
     (goto-char beg)
     (while (re-search-forward
-            (concat "^[ \t]*\\[\\([^]\n]+\\)\\]:[ \t]+"
+            (concat "^[ \t]*\\[\\([^]\n]+\\)\\]:[ \t]*"
                     "\\([^ \t\n\"<>]+\\|<[^>\n]+>\\)"
-                    "\\(?:[ \t]+\"[^\"\n]*\"\\)?[ \t]*$")
+                    "\\(?:[ \t]+" richmd-mode--link-title-regexp "\\)?[ \t]*$")
             end t)
       (unless (or (richmd-mode--in-code-block-p (match-beginning 0))
                   (string-prefix-p "^" (match-string-no-properties 1)))
-        (let ((id (downcase (string-trim (match-string-no-properties 1))))
+        (let ((id (richmd-mode--normalize-label (match-string-no-properties 1)))
               (url (let ((u (match-string-no-properties 2)))
                      (if (and (string-prefix-p "<" u)
                               (string-suffix-p ">" u))
                          (substring u 1 -1)
                        u))))
           (unless (gethash id richmd-mode--link-defs)
-            (puthash id url richmd-mode--link-defs))
+            (puthash id (richmd-mode--unescape-url url) richmd-mode--link-defs))
           (richmd-mode--make-overlay
            (line-beginning-position)
            (min (1+ (line-end-position)) (point-max))
@@ -1840,15 +1900,22 @@ would collide with task-list checkboxes and GitHub alerts."
   (save-excursion
     (goto-char beg)
     (while (re-search-forward
-            "\\[\\([^]\n]+?\\)\\]\\[\\([^]\n]*\\)\\]"
+            "\\[\\([^][]+\\)\\]\\[\\([^][]*\\)\\]"
             end t)
       (unless (or (richmd-mode--inline-literal-p (match-beginning 0))
                   (richmd-mode--escaped-p (match-beginning 0))
                   (and (> (match-beginning 0) (point-min))
-                       (eq (char-before (match-beginning 0)) ?!)))
+                       (eq (char-before (match-beginning 0)) ?!))
+                  (and (string-search "\n" (match-string-no-properties 0))
+                       (> (match-end 0)
+                          (save-excursion
+                            (save-match-data
+                              (goto-char (match-beginning 0))
+                              (richmd-mode--inline-paragraph-end end))))))
         (let* ((text (match-string-no-properties 1))
                (id-raw (match-string-no-properties 2))
-               (id (downcase (if (string-empty-p id-raw) text id-raw)))
+               (id (richmd-mode--normalize-label
+                    (if (string-empty-p id-raw) text id-raw)))
                (url (and richmd-mode--link-defs
                          (gethash id richmd-mode--link-defs))))
           (when url
@@ -1866,7 +1933,7 @@ would collide with task-list checkboxes and GitHub alerts."
     (while (re-search-forward "\\[\\^\\([^]\n]+\\)\\]" end t)
       (let* ((open (match-beginning 0))
              (close (match-end 0))
-             (id (match-string-no-properties 1))
+             (id (richmd-mode--normalize-label (match-string-no-properties 1)))
              (definition (and (eq (char-after close) ?:)
                               (save-excursion
                                 (goto-char open)
@@ -1904,7 +1971,7 @@ autolink rules."
            (match-beginning 0) (match-beginning 1)
            (match-beginning 1) (match-end 1)
            (match-end 1) (match-end 0)
-           'richmd-mode-link-face 'help-echo text
+           'richmd-mode-link-face 'help-echo text 'richmd-mode-literal t
            'richmd-mode-url url 'keymap richmd-mode--link-map)))))
   (save-excursion
     (goto-char beg)
@@ -1924,14 +1991,15 @@ autolink rules."
                              count))))
             (while (and (> mend mbeg)
                         (or (memq (char-before mend)
-                                  '(?. ?, ?\; ?: ?! ?\? ?。 ?、 ?！ ?？ ?， ?； ?： ?） ?】 ?」 ?』))
+                                  '(?. ?, ?\; ?: ?! ?\? ?* ?_ ?~ ?。 ?、 ?！ ?？ ?， ?； ?： ?） ?】 ?」 ?』))
                             (and (< balance 0) (eq (char-before mend) ?\)))))
               (when (eq (char-before mend) ?\)) (cl-incf balance))
               (cl-decf mend)))
           (let ((url (buffer-substring-no-properties mbeg mend)))
             (richmd-mode--make-overlay
              mbeg mend 'face (richmd-mode--inline-face 'richmd-mode-link-face)
-             'help-echo url 'richmd-mode-url url 'keymap richmd-mode--link-map)))))))
+             'help-echo url 'richmd-mode-url url 'keymap richmd-mode--link-map
+             'richmd-mode-literal t)))))))
 
 (defun richmd-mode--link-destination (end)
   "Read a link URL before END and move past its closing parenthesis.
@@ -1957,16 +2025,24 @@ Return nil if the URL or closing parenthesis is missing."
             (setq destination (buffer-substring-no-properties start (point)))))))
     (when (and destination
                (looking-at
-                (concat "\\(?:[ \t]+\\(?:\"\\(?:\\\\.\\|[^\"\\\\\n]\\)*\""
-                        "\\|'\\(?:\\\\.\\|[^'\\\\\n]\\)*'"
-                        "\\|(\\(?:\\\\.\\|[^()\\\\\n]\\)*)\\)\\)?[ \t]*)")))
+                (concat "\\(?:[ \t]+" richmd-mode--link-title-regexp "\\)?[ \t]*)")))
       (when (<= (match-end 0) limit)
         (goto-char (match-end 0))
-        destination))))
+        (richmd-mode--unescape-url destination)))))
+
+(defun richmd-mode--looking-at-link-label (end)
+  "Match a link label and the parenthesis after it at point, before END.
+The label can continue on the following lines of the same paragraph."
+  (or (looking-at "\\(!?\\)\\[\\(\\(?:\\\\.\\|[^][\\\n]\\|\\[[^][\n]*\\]\\)*\\)\\](")
+      (unless (save-excursion (search-forward "]" (line-end-position) t))
+        (save-restriction
+          (narrow-to-region (point) (richmd-mode--inline-paragraph-end end))
+          (looking-at
+           "\\(!?\\)\\[\\(\\(?:\\\\.\\|[^][\\]\\|\\[[^][]*\\]\\)*\\)\\](")))))
 
 (defun richmd-mode--render-link (end)
   "Render a Markdown link or image at point ending by END."
-  (when (looking-at "\\(!?\\)\\[\\(\\(?:\\\\.\\|[^][\\\\\n]\\|\\[[^][\n]*\\]\\)*\\)\\](")
+  (when (richmd-mode--looking-at-link-label end)
     (let ((open (point))
           (label-beg (match-beginning 2))
           (label-end (match-end 2))
@@ -2011,7 +2087,7 @@ Return nil if the URL or closing parenthesis is missing."
 
 (defun richmd-mode--toggle-delimiter-p (text)
   "Return non-nil if TEXT can serve as both inline delimiters."
-  (member text '("*" "**" "***" "_" "__" "___" "~~")))
+  (member text '("*" "**" "***" "_" "__" "___" "~" "~~")))
 
 (defun richmd-mode--change-delimiter (overlay target)
   "Replace the source delimiter at OVERLAY with TARGET."

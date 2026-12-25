@@ -1112,6 +1112,109 @@ list of visual rows."
                         (equal-including-properties original copied)
                         (equal-including-properties original (buffer-string)))))))))
 
+(defun richmd-mode-tests--spans (content)
+  "Return the (TEXT FACE URL) of each inline element rendered in CONTENT."
+  (with-temp-buffer
+    (insert content)
+    (richmd-mode 1)
+    (let (spans)
+      (dolist (ov (overlays-in (point-min) (point-max)))
+        (when (or (overlay-get ov 'richmd-mode-inline-markers)
+                  (overlay-get ov 'richmd-mode-url))
+          (push (cons (overlay-start ov)
+                      (list (buffer-substring-no-properties
+                             (overlay-start ov) (overlay-end ov))
+                            (overlay-get ov 'face)
+                            (overlay-get ov 'richmd-mode-url)))
+                spans)))
+      (mapcar #'cdr (sort spans #'car-less-than-car)))))
+
+(cort-deftest richmd-mode-deep-quotes
+  '((:equal 599                  ; 200 two-column bars and 199 separators
+            (with-temp-buffer
+              (insert (apply #'concat (make-list 200 "> ")) "text\n")
+              (richmd-mode 1)
+              (length (get-char-property (point-min) 'display))))))
+
+(cort-deftest richmd-mode-url-delimiters
+  '((:equal '(("https://example.com" richmd-mode-bold-face nil)
+              ("https://example.com" richmd-mode-link-face "https://example.com"))
+            (sort (richmd-mode-tests--spans "**https://example.com**\n")
+                  (lambda (a _) (eq (nth 1 a) 'richmd-mode-bold-face))))
+    (:equal '(("https://x.com/__init__/a" richmd-mode-link-face "https://x.com/__init__/a"))
+            (richmd-mode-tests--spans "https://x.com/__init__/a\n"))
+    (:equal '(("https://x.com/__init__/a" richmd-mode-link-face "https://x.com/__init__/a"))
+            (richmd-mode-tests--spans "<https://x.com/__init__/a>\n"))))
+
+(cort-deftest richmd-mode-link-syntax
+  '((:equal '(("a" richmd-mode-link-face "foo(bar)"))
+            (richmd-mode-tests--spans "[a](foo\\(bar\\))\n"))
+    (:equal '(("foo\nbar" richmd-mode-link-face "https://e.com"))
+            (richmd-mode-tests--spans "[foo\nbar](https://e.com)\n"))
+    (:equal '(("foo\nbar" richmd-mode-link-face "u"))
+            (richmd-mode-tests--spans "[foo\nbar][r]\n\n[r]: u\n"))
+    (:equal nil (richmd-mode-tests--spans "[foo\n\nbar](u)\n"))
+    (:equal nil (richmd-mode-tests--spans "[foo\n\nbar][r]\n\n[r]: u\n"))
+    (:equal '(("t" richmd-mode-link-face "u"))
+            (richmd-mode-tests--spans "[t][r]\n\n[r]: u 'title'\n"))
+    (:equal '(("t" richmd-mode-link-face "u"))
+            (richmd-mode-tests--spans "[t][r]\n\n[r]:u (title)\n"))
+    (:equal '(("t" richmd-mode-link-face "u"))
+            (richmd-mode-tests--spans "[t][my  id]\n\n[My id]: u\n"))
+    (:equal '(("t" richmd-mode-link-face "u"))
+            (richmd-mode-tests--spans "[t][ r]\n\n[ r]: u\n"))))
+
+(cort-deftest richmd-mode-footnote-label-case
+  '((:equal 8
+            (with-temp-buffer
+              (insert "a[^A]\n\n[^a]: note\n")
+              (richmd-mode 1)
+              (goto-char 4)
+              (richmd-mode-open-at-point)
+              (point)))))
+
+(cort-deftest richmd-mode-open-encoded-file
+  '((:equal '("/tmp/\u65e5\u672c.md" "file:///tmp/a%23b.md#c")
+            (let (opened)
+              (cl-letf (((symbol-function 'find-file)
+                         (lambda (file &rest _) (push file opened)))
+                        ((symbol-function 'browse-url)
+                         (lambda (url &rest _) (push url opened))))
+                (dolist (url '("\u65e5%E6%9C%AC.md" "a%23b.md#c"))
+                  (with-temp-buffer
+                    (setq default-directory "/tmp/")
+                    (insert "[a](" url ")\n")
+                    (richmd-mode 1)
+                    (goto-char 2)
+                    (richmd-mode-open-at-point))))
+              (nreverse opened)))))
+
+(cort-deftest richmd-mode-delimiter-runs
+  '((:equal '(("bold *it*" richmd-mode-bold-face nil) ("it" richmd-mode-italic-face nil))
+            (richmd-mode-tests--spans "**bold *it***\n"))
+    (:equal '(("**both** it" richmd-mode-italic-face nil) ("both" richmd-mode-bold-face nil))
+            (richmd-mode-tests--spans "***both** it*\n"))
+    (:equal '(("bar" richmd-mode-italic-face nil))
+            (richmd-mode-tests--spans "*foo **bar*\n"))
+    (:equal '(("foo**bar" richmd-mode-italic-face nil))
+            (richmd-mode-tests--spans "*foo**bar*\n"))
+    (:equal '(("gone" richmd-mode-strikethrough-face nil))
+            (richmd-mode-tests--spans "~gone~\n"))
+    (:equal nil (richmd-mode-tests--spans "~a~~ ~/x ~/y\n"))))
+
+(cort-deftest richmd-mode-block-boundaries
+  '((:equal '(richmd-mode-heading-1-face richmd-mode-heading-rule-face)
+            (richmd-mode-tests--faces-in "Title\n  ===\n"))
+    (:equal '(richmd-mode-code-block-face richmd-mode-heading-1-face)
+            (richmd-mode-tests--faces-in "# T\n    code\n"))
+    (:equal '(richmd-mode-code-block-face richmd-mode-hr-face)
+            (richmd-mode-tests--faces-in "***\n    code\n"))
+    (:equal 'richmd-mode
+            (with-temp-buffer
+              (insert "### ###\n")
+              (richmd-mode 1)
+              (get-char-property 5 'invisible)))))
+
 (provide 'richmd-mode-tests)
 
 ;;; richmd-mode-tests.el ends here
