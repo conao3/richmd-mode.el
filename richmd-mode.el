@@ -1703,7 +1703,7 @@ Each opener has the form (CHAR SIZE BOTH START . STOP), innermost first."
            return tail))
 
 (defun richmd-mode--emphasis-pair-size (char opener closer)
-  "Return how many copies of CHAR pair up in runs of OPENER and CLOSER copies."
+  "Return how many copies of CHAR pair up for OPENER and CLOSER counts."
   (cond ((or (eq char ?~) (= 3 opener closer)) opener)
         ((and (> opener 1) (> closer 1)) 2)
         (t 1)))
