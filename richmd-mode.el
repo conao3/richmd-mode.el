@@ -360,8 +360,7 @@ what the user picks for `richmd-mode-code-font-family'."
 Applied as a `:height' face remap on top of
 `richmd-mode-body-face' when `richmd-mode' is enabled, so every
 construct (headings, code, tables) scales proportionally.  The
-default enlarges the body to roughly match the font size GitHub
-renders Markdown at relative to a typical Emacs default of 13px."
+default of 1.0 keeps the inherited height."
   :type 'number
   :group 'richmd)
 
@@ -906,7 +905,9 @@ TAG is the opening fence's info string."
   "Render indented code blocks in BEG..END, relative to their container."
   (save-excursion
     (goto-char beg)
-    (let ((can-start t) indents)
+    (let ((tab-width 4) ; Markdown indentation uses four-column tab stops.
+          (can-start t)
+          indents)
       (while (< (point) end)
         (let ((indent (current-indentation)))
           (cond
@@ -1637,6 +1638,10 @@ preserves the separator space after the quote markers."
 (defun richmd-mode--fontify-inline-objects (beg end links)
   "Render code and HTML in BEG..END, and inline links when LINKS is non-nil."
   (save-excursion
+    ;; Brackets past the last "](" cannot open a link, so skip their label scans.
+    (when links
+      (goto-char end)
+      (setq links (search-backward "](" beg t)))
     (goto-char beg)
     (while (re-search-forward "`+\\|<\\|!?\\[" end t)
       (let* ((open (match-beginning 0))
@@ -1663,7 +1668,7 @@ preserves the separator space after the quote markers."
             (goto-char (match-end 0))
             (richmd-mode--make-overlay open (point) 'richmd-mode-literal t))
            (t (goto-char (1+ open)))))
-         (links
+         ((and links (< open links))
           (goto-char open)
           (unless (richmd-mode--render-link end)
             (goto-char (1+ open)))))))))
@@ -2034,7 +2039,9 @@ Return nil if the URL or closing parenthesis is missing."
   "Match a link label and the parenthesis after it at point, before END.
 The label can continue on the following lines of the same paragraph."
   (or (looking-at "\\(!?\\)\\[\\(\\(?:\\\\.\\|[^][\\\n]\\|\\[[^][\n]*\\]\\)*\\)\\](")
-      (unless (save-excursion (search-forward "]" (line-end-position) t))
+      ;; Continue past this line only if the label is still open at its end.
+      (unless (and (looking-at "!?\\[\\(?:\\\\.\\|[^][\\\n]\\|\\[[^][\n]*\\]\\)*")
+                   (eq (char-after (match-end 0)) ?\]))
         (save-restriction
           (narrow-to-region (point) (richmd-mode--inline-paragraph-end end))
           (looking-at

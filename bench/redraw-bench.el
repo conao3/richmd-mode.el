@@ -68,11 +68,10 @@
     (richmd-mode 1)
     (richmd-mode-fontify-buffer))
   (let ((rev (or (getenv "BENCH_REV") "HEAD"))
-        (trials-default (string-to-number (or (getenv "BENCH_TRIALS") "5"))))
+        (trials (string-to-number (or (getenv "BENCH_TRIALS") "5"))))
     (princ (format "=== %s (Emacs %s, CPU time) ===\n" rev emacs-version))
     (dolist (sc '(15 30 60 120 240))
       (let* ((txt (richmd-bench-make-gfm sc))
-             (trials (if (and (string= rev "10e3e55") (>= sc 240)) 3 trials-default))
              (res (richmd-bench-measure txt trials)))
         (princ (format "lines=%4d ov=%5d first=%.4fs redraw=%.4fs (min=%.4fs max=%.4fs n=%d)\n"
                        (plist-get res :lines)
