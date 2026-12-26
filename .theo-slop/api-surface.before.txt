@@ -1,0 +1,67 @@
+binding C-c C-c richmd-mode-toggle-checkbox
+binding C-c C-n richmd-mode-next-heading
+binding C-c C-o richmd-mode-open-at-point
+binding C-c C-p richmd-mode-previous-heading
+defcustom richmd-mode-alert-titles
+defcustom richmd-mode-body-font-family
+defcustom richmd-mode-code-block-margin
+defcustom richmd-mode-code-font-family
+defcustom richmd-mode-fontify-code-blocks
+defcustom richmd-mode-image-prefix
+defcustom richmd-mode-line-spacing
+defcustom richmd-mode-list-bullet-indent
+defcustom richmd-mode-list-bullets
+defcustom richmd-mode-reveal-markup
+defcustom richmd-mode-table
+defcustom richmd-mode-table-cell-padding
+defcustom richmd-mode-table-font-family
+defcustom richmd-mode-task-done
+defcustom richmd-mode-task-open
+defcustom richmd-mode-text-scale
+defface richmd-mode-alert-caution-bar-face
+defface richmd-mode-alert-caution-face
+defface richmd-mode-alert-important-bar-face
+defface richmd-mode-alert-important-face
+defface richmd-mode-alert-note-bar-face
+defface richmd-mode-alert-note-face
+defface richmd-mode-alert-tip-bar-face
+defface richmd-mode-alert-tip-face
+defface richmd-mode-alert-warning-bar-face
+defface richmd-mode-alert-warning-face
+defface richmd-mode-body-face
+defface richmd-mode-bold-face
+defface richmd-mode-code-block-face
+defface richmd-mode-code-block-lang-face
+defface richmd-mode-code-face
+defface richmd-mode-footnote-face
+defface richmd-mode-heading-1-face
+defface richmd-mode-heading-2-face
+defface richmd-mode-heading-3-face
+defface richmd-mode-heading-4-face
+defface richmd-mode-heading-5-face
+defface richmd-mode-heading-6-face
+defface richmd-mode-heading-rule-face
+defface richmd-mode-hr-face
+defface richmd-mode-italic-face
+defface richmd-mode-kbd-face
+defface richmd-mode-link-face
+defface richmd-mode-list-bullet-face
+defface richmd-mode-ordered-marker-face
+defface richmd-mode-quote-bar-face
+defface richmd-mode-quote-face
+defface richmd-mode-strikethrough-face
+defface richmd-mode-table-face
+defface richmd-mode-table-header-face
+defface richmd-mode-table-row-face
+defface richmd-mode-table-rule-face
+defgroup richmd
+define-minor-mode richmd-mode (&optional arg)
+defun richmd-mode-fontify-buffer ()
+defun richmd-mode-next-heading (count)
+defun richmd-mode-open-at-point ()
+defun richmd-mode-previous-heading (count)
+defun richmd-mode-toggle-checkbox ()
+defvar-keymap richmd-mode-map
+feature richmd-mode
+hook richmd-mode-hook
+variable richmd-mode

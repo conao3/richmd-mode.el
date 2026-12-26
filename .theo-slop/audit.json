@@ -1,0 +1,67 @@
+{
+  "base": "e9e96b69437a4840186dfb2851ba7c8a484b90f3",
+  "scope": [
+    ".dir-locals.el",
+    "richmd-mode.el",
+    "richmd-mode-tests.el",
+    "test/sample.md",
+    "bench/redraw-bench.el",
+    "Makefile",
+    "Keg",
+    ".github/workflows/test.yml",
+    ".github/workflows/actions.lock",
+    "README.org"
+  ],
+  "findings": [
+    {
+      "id": "S1",
+      "category": "bug",
+      "location": "richmd-mode.el:2033-2041",
+      "title": "Multiline labels lose links after an inner bracket",
+      "evidence": "`[a [b] c](u)` and `[a\\nb](u)` produce URL `u`. Both `[a [b]\\nc](u)` and `[a\\]b\\nc](u)` yield no span. The first-line search treats every `]` as terminal, including nested and escaped brackets. Check for a complete outer label within the paragraph."
+    },
+    {
+      "id": "S2",
+      "category": "bug",
+      "location": "richmd-mode.el:710-716,905-935",
+      "title": "List continuations depend on display tab width",
+      "evidence": "For `- item\\n\\n\\t**more**\\n`, `more` has the bold face at tab-width 4 and the code block face at 8. With four-column Markdown tabs the indent is four, below the six columns needed for code here. Use the same four-column stops as the fence scanner when classifying indented blocks."
+    },
+    {
+      "id": "S3",
+      "category": "test_gap",
+      "location": "richmd-mode-tests.el:114-122",
+      "title": "Image test misses clickable images",
+      "evidence": "The assertion counts link faces. It can fail on count changes, yet all 156 cases pass with both image guards on richmd-mode.el:2056 removed in a temporary copy. Check that alt text has neither a URL nor a link keymap, alongside the face count."
+    },
+    {
+      "id": "S4",
+      "category": "duplication",
+      "location": "richmd-mode.el:672-679,1504-1507",
+      "title": "Task marker grammar appears twice",
+      "evidence": "The toggle command and list renderer separately encode bullets, ordered markers, state characters and trailing whitespace. Share the grammar while retaining the renderer's capture boundaries. Verify ordered and quoted tasks and checkboxes at end of line."
+    },
+    {
+      "id": "S5",
+      "category": "wrapper",
+      "location": "richmd-mode.el:1337-1339,1420",
+      "title": "Single-use alert property accessor",
+      "evidence": "`richmd-mode--in-alert-p` only calls `get-char-property` for `richmd-mode-alert`. Its sole caller checks the quote marker. An inline lookup there would preserve the position and truth value. Other property helpers have multiple callers or combine conditions."
+    },
+    {
+      "id": "S6",
+      "category": "documentation",
+      "location": "richmd-mode.el:357-364,2409",
+      "title": "Scale description conflicts with the default",
+      "evidence": "The docstring says the default enlarges text. A relative height of 1.0 preserves the inherited height. Document the neutral multiplier separately from font selection."
+    },
+    {
+      "id": "S7",
+      "category": "benchmark",
+      "location": "bench/redraw-bench.el:71-76",
+      "title": "Revision label overrides the trial count",
+      "evidence": "At 240 sections `BENCH_REV=10e3e55` forces three trials even when `BENCH_TRIALS` specifies another count. The branch is reachable. Use the requested count consistently for comparable measurements."
+    }
+  ],
+  "negative_checks": "No unconditional passes, purely repetitive comments, unreachable legacy paths or fixed sleeps found. The 0.1 s idle timer defers refresh and does not block. The Emacs 30 pixel-width fallback serves a supported version. No test deletion is indicated."
+}

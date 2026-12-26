@@ -1,0 +1,41 @@
+{
+  "base": "e9e96b69437a4840186dfb2851ba7c8a484b90f3",
+  "environment": "Codex Cloud VM, Debian 13 x86_64, GNU Emacs 30.2 (-O1, no X or native compilation), byte-compiled renderer, batch Cort without Keg",
+  "cort": "8c32160e9462d5214a5c2b9526a1b1c6bed13985",
+  "ansi": "584be727097c9e34638d8c6161560de60202fb18",
+  "command": "d=/tmp/rich27004; e=$d/emacs-30.2/src/emacs; $e -Q --batch -L $d/ansi -L $d/cort -L $d/a -l ./richmd-mode-tests.el -f cort-test-run",
+  "timing": "Python perf_counter_ns around subprocess.run including startup and captured output. One preliminary suite run excluded.",
+  "groups": 53,
+  "cases_per_run": 156,
+  "passed_per_run": 156,
+  "failures": 0,
+  "errors": 0,
+  "observed_flakes": 0,
+  "exit_codes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "runs": 10,
+  "wall_ns": [
+    380168878,
+    340263119,
+    358361162,
+    340580137,
+    333078510,
+    238371874,
+    254186244,
+    288209147,
+    264151389,
+    252438530
+  ],
+  "median_wall_ns": 310643828.5,
+  "mean_wall_ns": 304980899
+}
