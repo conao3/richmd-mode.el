@@ -1,191 +1,48 @@
 #+author: conao3
-
 #+html: <p align="center"><img src="docs/assets/banner.png" alt="richmd-mode.el: A minor mode that shows Markdown in Emacs the way GitHub renders it" width="880"></p>
 #+html: <p align="center"><strong>A minor mode that shows Markdown in Emacs the way GitHub renders it</strong></p>
 #+html: <p align="center"><a href="https://github.com/conao3/richmd-mode.el/actions/workflows/test.yml"><img src="https://github.com/conao3/richmd-mode.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="https://elispore.conao3.com/?q=repo:conao3/richmd-mode.el"><img src="https://img.shields.io/static/v1?label=elispore&amp;message=richmd-mode.el&amp;color=c96442" alt="Elispore"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/richmd-mode.el" alt="License"></a> <a href="richmd-mode.el"><img src="https://img.shields.io/badge/Emacs-30.2%2B-7F5AB6" alt="Emacs 30.2+"></a> <a href="https://github.com/conao3/richmd-mode.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/richmd-mode.el?style=flat" alt="GitHub stars"></a></p>
-#+html: <p align="center"><a href="#description">Description</a> | <a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#customize">Customize</a></p>
+#+html: <p align="center"><a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#customize">Customize</a> | <a href="#license">License</a></p>
 #+html: <h1>richmd-mode.el</h1>
 
-* Table of Contents
-- [[#description][Description]]
-- [[#install][Install]]
-- [[#usage][Usage]]
-- [[#customize][Customize]]
-- [[#information][Information]]
-  - [[#community][Community]]
-  - [[#contribution][Contribution]]
-  - [[#migration][Migration]]
-  - [[#license][License]]
-  - [[#author][Author]]
-  - [[#contributors][Contributors]]
+Raw Markdown buffers expose punctuation and formatting syntax that make reading documentation inside Emacs tiring. =richmd-mode.el= is a minor mode that overlays Markdown buffers to match GitHub rendering while keeping the underlying text editable.
 
-* Description
-#+html: <p><img src="docs/assets/demo.png" alt="richmd-mode rendering headings, alerts, a GFM pipe table, a fenced code block, and task checkboxes in Emacs" width="840"></p>
-Sample Markdown rendered with Emacs 31.1 and the ~modus-operandi~ theme.
-
-~richmd-mode~ is a minor mode that overlays a Markdown buffer to
-visually match how GitHub renders it: proportional body text, large
-underlined H1/H2, fenced/indented code with a tinted background, GFM
-pipe tables drawn with box-drawing characters, blockquote bars, task
-list checkboxes, GitHub-style alerts (~> [!NOTE]~ …), reference-style
-links, footnotes, inline and bare-URL autolinks, and optional
-~org-appear~-style markup reveal.
-
-Supported Markdown constructs:
-
-- ATX headings (~#~ … ~######~) and setext headings (~Title\n====~ /
-  ~Title\n----~)
-- Bold and italic with asterisks or underscores, including nested runs,
-  strikethrough with one or two tildes, inline code
-- Inline links ~[text](url)~, images ~![alt](url)~, autolinks
-  ~<url>~ / ~<email>~, bare ~http(s)~ URLs, reference-style links
-  ~[text][id]~ and definitions ~[id]: url~
-  with an optional title. Link text can span the lines of a paragraph.
-- Blockquotes (nested) and GitHub alerts: ~[!NOTE]~, ~[!TIP]~,
-  ~[!IMPORTANT]~, ~[!WARNING]~, ~[!CAUTION]~
-- Unordered and ordered lists with hang-indented wrap, task list
-  checkboxes (~- [ ]~ / ~- [x]~)
-- Fenced and 4-space indented code blocks; fenced blocks display the
-  language tag on a dedicated line and highlight code using available Emacs modes
-- GFM pipe tables rendered as a single box-drawn grid with header
-  row, inline formatting, and zebra-striped body rows. Inline HTML breaks
-  inside a table cell display as spaces so they do not split the grid.
-- Horizontal rules
-- Footnote references ~[^id]~ and definitions ~[^id]: …~
-- YAML frontmatter at the beginning of the document, shown in a tinted block
-- Inline HTML keyboard labels ~<kbd>…</kbd>~ and visual line breaks
-  ~<br>~, ~<br/>~, and ~<br />~
+Package =richmd-mode= (v0.0.1) requires Emacs 30.2+.
 
 * Install
-Install from GitHub with [[https://github.com/conao3/leaf.el#vc-keyword][leaf's ~:vc~ keyword]].
+
+=richmd-mode.el= is installed directly from GitHub rather than MELPA:
 
 #+begin_src emacs-lisp
-  (leaf richmd-mode
-    :vc (:url "https://github.com/conao3/richmd-mode.el"))
+(leaf richmd-mode
+  :vc (:url "https://github.com/conao3/richmd-mode.el")
+  :hook (markdown-mode-hook gfm-mode-hook))
 #+end_src
 
 * Usage
-Open a Markdown buffer and toggle the mode:
 
-#+begin_src emacs-lisp
-  M-x richmd-mode
-#+end_src
+Toggle rendering in any Markdown buffer with =M-x richmd-mode=.
 
-To enable automatically alongside ~markdown-mode~:
+[[file:docs/assets/demo.png]]
 
-#+begin_src emacs-lisp
-  (add-hook 'markdown-mode-hook #'richmd-mode)
-#+end_src
+Rendered elements include proportional body text, underlined headings, syntax-highlighted fenced code blocks, box-drawing GFM tables, blockquote bars, GitHub alerts, interactive checkboxes, footnotes, YAML frontmatter, and =<kbd>= keys.
 
-Click or select the displayed text to edit its original characters
-in the Markdown buffer. Typing or pasting over an active selection
-replaces it. When a selection crosses inline styles, the remaining
-text retains its Markdown delimiters. Toggle
-~M-x richmd-mode~ to edit the source syntax itself. Set
-~richmd-mode-reveal-markup~ to non-nil to show inline markers
-automatically at point.
+** Commands
 
-- Press ~C-c C-o~, Control-click, or middle-click to follow a link
-  or jump to a footnote definition. Use ~C-u C-SPC~ to return from a
-  footnote jump. A plain left-click on link text places point for editing.
-- Press ~C-c C-c~ on a task line or click its checkbox to toggle it.
-  Click the task text to place point for editing.
-- Press ~C-c C-n~ or ~C-c C-p~ to go to the next or previous rendered
-  heading. These commands skip headings inside code blocks, respect
-  narrowing, and accept a numeric prefix to move by several headings.
-
-Buffer-wide refresh is handled automatically on edits via an idle
-timer.  To force a rebuild from Lisp call ~richmd-mode-fontify-buffer~.
+- =M-x richmd-mode=: toggle GitHub-style overlays in the current buffer.
+- =M-x richmd-mode-open-at-point=: follow the link or reference at point.
+- =M-x richmd-mode-next-heading= / =M-x richmd-mode-previous-heading=: move between headings.
+- =M-x richmd-mode-toggle-checkbox=: toggle a task list checkbox at point.
+- =M-x richmd-mode-fontify-buffer=: refresh all overlays in the current buffer.
 
 * Customize
-Use ~M-x customize-group RET richmd RET~ to customize RichMD options
-and faces, including the ~richmd-mode-kbd-face~ used for keyboard labels.
 
-User options:
+Reveal raw Markdown syntax automatically when point moves onto a formatted element:
 
-- ~richmd-mode-list-bullets~ — bullet glyphs substituted for ~-~/~*~/~+~
-  by indent depth.
-- ~richmd-mode-task-open~ / ~richmd-mode-task-done~ — glyphs used in
-  place of ~[ ]~ and ~[x]~ in task lists.
-- ~richmd-mode-body-font-family~ — candidate sans-serif families
-  tried in order for body text; mirrors GitHub's
-  ~--fontStack-sansSerif~.
-- ~richmd-mode-code-font-family~ — candidate monospace families
-  for code; mirrors GitHub's ~--fontStack-monospace~.
-- ~richmd-mode-table-font-family~ — candidate monospace families
-  used for box-drawing table grids.
-- ~richmd-mode-image-prefix~ — glyph inserted before image alt text.
-- ~richmd-mode-alert-titles~ — alist mapping alert types (~NOTE~,
-  ~TIP~, ~IMPORTANT~, ~WARNING~, ~CAUTION~) to their display titles.
-- ~richmd-mode-line-spacing~ — extra spacing below source lines outside rendered tables.
-  Defaults to nil.
-- ~richmd-mode-text-scale~ — ~:height~ multiplier applied to the body
-  face when the mode is enabled (default 1.0).
-- ~richmd-mode-list-bullet-indent~ — leading spaces inserted before
-  unordered list bullets (default 4, matches GitHub's ~2em~).
-- ~richmd-mode-fontify-code-blocks~ — highlight language-tagged fences
-  (default t). When a language mode is unavailable, the block uses the
-  standard code face.
-- ~richmd-mode-code-block-margin~ — leading spaces shown before each
-  fenced code block line (default 2).
-- ~richmd-mode-table-cell-padding~ — blank columns inserted on each
-  side of a table cell (default 2).
-- ~richmd-mode-table~ — when non-nil, render GFM pipe tables with
-  box-drawing borders.
-- ~richmd-mode-reveal-markup~ — when non-nil, reveal raw markers of
-  the innermost inline element at point. Table cells stay rendered so
-  the grid remains aligned.
-
-~richmd-mode~ turns on ~visual-line-mode~ in the buffer so long source
-lines wrap by word. Toggling RichMD off leaves it on if it was already enabled.
-
-* Information
-** Community
-Any feedback or suggestions are welcome!
-
-You can use github issues, but you can also use [[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][Slack]]
-if you want a more casual conversation.
-
-You can also support the author on [[https://www.patreon.com/conao3][Patreon]].
-
-** Contribution
-We welcome PR!
-
-*** Require tools for testing
-- keg
-  #+begin_src shell
-    git clone https://github.com/conao3/keg.el.git ~/.keg
-    export PATH="$HOME/.keg/bin:$PATH"
-  #+end_src
-
-*** Running test
-Below operation flow is recommended.
-#+begin_src shell
-  git switch -c [feature-branch]    # Create and checkout branch named [feature-branch]
-
-  # <edit loop>
-  emacs richmd-mode.el              # Edit something you want
-
-  make test                         # Test richmd-mode
-  make lint                         # Check package metadata, byte compilation, and docs
-  git commit -am "brabra"           # Commit (auto-run test before commit)
-  # </edit loop>
-
-  gh repo fork                      # Create fork at GitHub
-  git push [user] [feature-branch]  # Push feature-branch to your fork
-  gh pr create                      # Create pull-request
+#+begin_src emacs-lisp
+(setq richmd-mode-reveal-markup t)
 #+end_src
 
-** Migration
+* License
 
-** License
-#+begin_example
-  General Public License Version 3 (GPLv3)
-  Copyright (c) Naoya Yamashita - https://conao3.com
-  https://github.com/conao3/richmd-mode.el/blob/master/LICENSE
-#+end_example
-
-** Author
-- Naoya Yamashita ([[https://github.com/conao3][conao3]])
-
-** Contributors
+Licensed under the GNU General Public License v3.0. See [[file:LICENSE][LICENSE]] for details.
